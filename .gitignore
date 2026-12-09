@@ -1,0 +1,16 @@
+# the 3 folders that colcon builds. dont push, build yourself
+build/
+install/
+log/
+
+# python´s cache directories
+__pycache__/
+
+# all .pyc, .pyo, .pyd files (python compiled, optimized, dynamic module)
+*.py[cod]
+
+# vs code´s hidden settings folder
+.vscode/
+
+# anything that windows downloaded from internet ignore. harmless, but junk
+*:Zone.Identifier
