@@ -409,7 +409,7 @@ class VLMWaypointNode(Node):
                 marker.color.r = 0.87
                 marker.color.g = 0.96
                 marker.color.b = 0.55
-                marker.color.a = 1
+                marker.color.a = 1.0
                 self.marker_publisher.publish(marker)
 
 
@@ -514,11 +514,7 @@ class VLMWaypointNode(Node):
             distance = self.max_step
         else:
             distance = min(self.max_step, min(valid_distances) - self.margin)
-            # if distance <= 0:
-            #     self.block.append(f"geometry : rejected waypoint, distance={distance:.3f}")
-            #     self.row["distance"] = distance
-            #     self.row["note"] = "Waypoint rejected: distance <= 0"
-            #     return None
+            
 
         
 
