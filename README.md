@@ -33,6 +33,8 @@ models/
 - `cv_bridge`, OpenCV
 - Python: `anthropic` (tested with 2.16.0), `brotli>=1.2`. Older Brotli versions make the SDK fail with a misleading "Connection error".
 - **SafeLLMRA**: https://github.com/TUM-CPS-HN/SafeLLMRA, commit `9e9eee5431ee08830f6524d6b09d2014bc3e343b`. Built in a separate workspace (`~/safellmra_ws`) that is sourced before this one. It provides the safety layer node and `custom_msgs`.
+- Local modification (setup step, not a logic change): in `Turtlebot/pyzonotope/pyzonotope/SafetyLayer.py`, line 74, the hard-coded data path `/home/ali/zonotope/pyzonotope/example` must point to your own clone, e.g. `/home/<user>/SafeLLMRA/Turtlebot/pyzonotope/example`. `pyzonotope` is installed in editable mode (`pip install -e`) from the clone, so this edited file is what runs.
+- Only for the frozen `VLM_robot_controller` node: `openai`, `numpy<2`, `pyzonotope` (from SafeLLMRA), and `custom_msgs`. The current `vlm_waypoint_node` needs none of these.
 
 ```bash
 python3 -m pip install --user anthropic "brotli>=1.2"
