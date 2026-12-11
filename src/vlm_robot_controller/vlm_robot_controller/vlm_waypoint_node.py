@@ -127,6 +127,9 @@ class VLMWaypointNode(Node):
         self.latest_scan = None
         self.latest_odom = None
 
+        self.last_img_stamp = None  # Timestamp of the last image processed
+        self.last_scan_stamp = None 
+
         # subcriptions
         self.create_subscription(Image, '/camera/image_raw', self.image_callback, 10)   # 10 = queue size
         self.scan_subscription = self.create_subscription(LaserScan,'/scan', self.laser_scan_callback,20)
@@ -176,12 +179,23 @@ class VLMWaypointNode(Node):
     def call_vlm(self, image_b64):
         timing_start = time.monotonic()
         try:
+            # this if block here to test with different models since they have different things
+            output_config = {"format": {"type": "json_schema", "schema": SCHEMA}}
+            max_tokens = 300
+            if "opus" in self.model_name:
+                thinking = {"type": "adaptive"}
+                output_config["effort"] = "low"
+                max_tokens = 2000          # thinking tokens count against max_tokens
+            elif "sonnet" in self.model_name:
+                thinking = {"type": "between_tools"}
+            else:
+                thinking = {"type": "disabled"}
+
             response = self.client.messages.create(
                 model = self.model_name,
-                max_tokens = 300,
-                thinking = {"type" : "disabled"},
-                output_config = {"format" :{"type" : "json_schema",
-                                            "schema": SCHEMA}},
+                max_tokens = max_tokens,
+                thinking = thinking,
+                output_config = output_config,
                 messages = [
                                 {"role" : "user",
                                 "content" : [
@@ -218,8 +232,11 @@ class VLMWaypointNode(Node):
                 self.block.append(f"{'api':<9}: answer discarded, stop_reason = {response.stop_reason}")
                 self.row["note"] = f"Answer discarded: {response.stop_reason}"
                 return None
-        
-            data = json.loads(response.content[0].text)   # → dict: data["status"], data["waypoints"], data["reason"]
+
+            text = next(b.text for b in response.content if b.type == "text")
+            #data = json.loads(response.content[0].text)   # → dict: data["status"], data["waypoints"], data["reason"]
+            data = json.loads(text)
+
 
         except Exception as e:
             timing_end = time.monotonic()
@@ -261,13 +278,25 @@ class VLMWaypointNode(Node):
         if self.task_done: #we reached the box
             return
 
+        # Check whether a new camera image is available
+        # if we are using the previous one just return and its an empty tick
+        image = self.latest_image
+        img_stamp = (image.header.stamp.sec, image.header.stamp.nanosec)
+
+        if img_stamp == self.last_img_stamp:
+            return
+
+        scan_stamp = (self.latest_scan.header.stamp.sec, self.latest_scan.header.stamp.nanosec)
+
+        if scan_stamp == self.last_scan_stamp:
+            return
         
         self.call_counter += 1
 
         # for clean logs im using this format:
         self.block = [f"\n=============== call {self.call_counter}/{self.call_cap} ==============="]
 
-        image = self.latest_image
+        #image = self.latest_image
         scan = self.latest_scan
         odom = self.latest_odom
         x, y, yaw = self.x_pos, self.y_pos, self.yaw
@@ -307,6 +336,9 @@ class VLMWaypointNode(Node):
                     self.row["note"] = f"Image conversion failed: {e}"
                     self.flush_block()
                     return
+
+        self.last_img_stamp = img_stamp
+        self.last_scan_stamp = scan_stamp
 
         data = self.call_vlm(jpg_as_text)
 
@@ -530,9 +562,9 @@ class VLMWaypointNode(Node):
         self.row["wp_y"] = waypoint_y
 
         self.block.append(
-            f"{'geometry':<9}: theta = {theta:.4f} "
-            f"beams = ({lower_index}, {upper_index}) "
-            f"ranges = ({lower_range:.3f}, {upper_range:.3f}) "
+            f"{'geometry':<9}: theta = {theta:.4f} ||"
+            f"beams = ({lower_index}, {upper_index}) ||"
+            f"ranges = ({lower_range:.3f}, {upper_range:.3f}) ||"
             f"distance = {distance:.3f}"
         )
 
