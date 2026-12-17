@@ -68,7 +68,7 @@ Terminal 2, waypoint node (one labelled run; the log file name includes the star
 ```bash
 cd ~/vlm_ws && source install/setup.bash
 PYTHONUNBUFFERED=1 ros2 run vlm_robot_controller vlm_waypoint_node \
-  --ros-args -p call_cap:=10 -p run_label:=my_test \
+  --ros-args -p max_calls:=10 -p run_label:=my_test \
   2>&1 | tee ~/vlm_logs/my_test_$(date +%Y%m%d_%H%M%S).log
 ```
 
@@ -95,12 +95,12 @@ rviz2    # Fixed Frame: odom; add Marker /vlm_waypoint_marker and LaserScan /sca
 
 | Name | Default | Unit | Meaning |
 |---|---|---|---|
-| `min_gap` | 1.0 | s | minimum time between two VLM calls |
-| `call_cap` | 100 | calls | the node stops calling the VLM after this many calls |
-| `max_step` | 2.0 | m | maximum distance of a waypoint from the robot |
-| `margin` | 0.3 | m | distance kept to the obstacle the waypoint points at (placeholder, not tuned) |
-| `arrival_tolerance` | 0.1 | m | waypoints closer than this count as reached |
-| `model_name` | `claude-haiku-5-5` | | VLM model |
+| `min_call_interval` | 1.0 | s | minimum time between two VLM calls |
+| `max_calls` | 100 | calls | the node stops calling the VLM after this many calls |
+| `max_waypoint_distance` | 2.0 | m | maximum distance of a waypoint from the robot |
+| `waypoint_to_goal_margin` | 0.3 | m | distance kept to the obstacle the waypoint points at (placeholder, not tuned) |
+| `arrival_tolerance` | 0.1 | m | If the robot is within this distance of the waypoint we count it as arrived |
+| `model_name` | `claude-haiku-5-5` | | VLM model ("Haiku: thinking disabled; Sonnet: between_tools (no thinking); Opus: adaptive at low effort (cannot be disabled).)|
 | `run_label` | | | name prefix of the CSV log |
 | `log_dir` | `~/vlm_logs` | | folder for the CSV logs |
 
@@ -115,7 +115,7 @@ echo ${#ANTHROPIC_API_KEY}   # length; 0 = not set
 ## Known limitations
 
 - The robot has only been tested standing still.
-- The pose snapshot can be stale when a VLM call takes longer than 1 s, because the API call blocks the callbacks. This needs fixing before the robot drives.
+- Ticks with a stale image or scan are skipped. The robot pose can still be up to ~1 s old after a slow API call, because the call blocks the callbacks. This needs fixing before the robot drives.
 - The arrival check uses only the centre LiDAR beam.
 
 ## Acknowledgements
