@@ -5,6 +5,8 @@ from nav_msgs.msg import Odometry  # Import Odometry message
 from sensor_msgs.msg import LaserScan # Import LaserScan message
 from vlm_interfaces.msg import VlmWaypoints
 from std_msgs.msg import Float64MultiArray
+from geometry_msgs.msg import Twist
+
 
 
 class DwaNode(Node):
@@ -16,28 +18,24 @@ class DwaNode(Node):
         self.declare_parameter('acc_v', 0.5)    # m/s^2    
         self.declare_parameter('acc_w', 2.0)    # rad/s^2 
         self.declare_parameter('w_search', 0.3) # not DWA, its fixed turning speed when VLM says search_left/right
-        
-
-        self.max_v    = self.get_parameter('max_v').get_parameter_value().double_value
-        self.max_w    = self.get_parameter('max_w').get_parameter_value().double_value
-        self.acc_v    = self.get_parameter('acc_v').get_parameter_value().double_value
-        self.acc_w    = self.get_parameter('acc_w').get_parameter_value().double_value
-        self.w_search = self.get_parameter('w_search').get_parameter_value().double_value
-
         self.declare_parameter('lidar_offset_x', -0.064)
+
+        self.max_v          = self.get_parameter('max_v').get_parameter_value().double_value
+        self.max_w          = self.get_parameter('max_w').get_parameter_value().double_value
+        self.acc_v          = self.get_parameter('acc_v').get_parameter_value().double_value
+        self.acc_w          = self.get_parameter('acc_w').get_parameter_value().double_value
+        self.w_search       = self.get_parameter('w_search').get_parameter_value().double_value
         self.lidar_offset_x = self.get_parameter('lidar_offset_x').get_parameter_value().double_value
 
-        # we take (v x w) 6 x 21 pairs of samples to try them. 126 checks is cheap in python
-        # w samples odd so that straight line (w=0) always an option
-        # then we simulate the robot as a circle. if any point on the path is closer than this radius to LiDAR point -> collision 
-        # how long it simulates the above pairs for, too short means every path looks the same 
-        # within 0.05m of waypoint we stop and wait for next VLM call
+
+        # v x w (=126) pairs, w odd so that w=0 (straight) is always an option
+        # dwa simulates each pair for sim_time seconds
+        # within 0.05m of waypoint -> stop
         self.declare_parameter('v_samples', 6)             
         self.declare_parameter('w_samples', 21)            
         self.declare_parameter('sim_time', 3.0)            
-        self.declare_parameter('robot_radius', 0.22)       # taken from waffle_pi
+        self.declare_parameter('robot_radius', 0.22)       # taken from waffle_pi. point within this circle -> collision
         self.declare_parameter('waypoint_tolerance', 0.05) 
-
 
         self.v_samples          = self.get_parameter('v_samples').get_parameter_value().integer_value
         self.w_samples          = self.get_parameter('w_samples').get_parameter_value().integer_value
@@ -45,21 +43,38 @@ class DwaNode(Node):
         self.robot_radius       = self.get_parameter('robot_radius').get_parameter_value().double_value
         self.waypoint_tolerance = self.get_parameter('waypoint_tolerance').get_parameter_value().double_value
 
+
+        self.declare_parameter('weight_of_goal', 1.0)    
+        self.declare_parameter('weight_of_clearance', 0.2)
+        self.declare_parameter('weight_of_velocity', 0.1) 
+
+        self.weight_of_goal      = self.get_parameter('weight_of_goal').get_parameter_value().double_value
+        self.weight_of_clearance = self.get_parameter('weight_of_clearance').get_parameter_value().double_value
+        self.weight_of_velocity  = self.get_parameter('weight_of_velocity').get_parameter_value().double_value
+
+        # NEVER RUN THIS WITH TRUE WHILE SAFETY NODE IS RUNNING; OTHERWISE WE GET TWO NODES COMMANDING THE ROBOT
+        self.declare_parameter('direct_cmd_vel', False)
+        self.direct_cmd_vel = self.get_parameter('direct_cmd_vel').get_parameter_value().bool_value
+        self.get_logger().info(f"direct_cmd_vel = {self.direct_cmd_vel}")
+
         self.latest_vlm_msg = None
         self.latest_odom    = None 
         self.latest_scan    = None 
 
 
-        self.plan_publisher = self.create_publisher(Float64MultiArray, '/parsed_plan', 10)
+        self.plan_publisher    = self.create_publisher(Float64MultiArray, '/parsed_plan', 10)
+        self.cmd_vel_publisher = self.create_publisher(Twist, '/cmd_vel', 10) 
 
         self.create_subscription(Odometry, '/odom', self.odom_callback, 10)
         self.create_subscription(LaserScan, '/scan', self.scan_callback, 10)
         self.create_subscription(VlmWaypoints, '/vlm_waypoints', self.vlm_callback, 10)
 
 
-        self.create_timer(0.1, self.tick)
+        self.dt = 0.1
+        self.create_timer(self.dt, self.tick)
 
-    # for each subscription, do a callback
+    
+    # for each subcription, do a callback
     def scan_callback(self, msg):
         self.latest_scan = msg
 
@@ -86,9 +101,14 @@ class DwaNode(Node):
         msg.data = [float(v), float(w)] * 3
         self.plan_publisher.publish(msg)
 
-    def scan_to_points(self, scan):
-        # DWA note obstacles as points, so we take all lidar hits as points and store in the array
-        # if its inf or nan we continue (i.e. skip and go to next iteration)
+        twist = Twist()
+        twist.linear.x = float(v)
+        twist.angular.z = float(w)
+        self.cmd_vel_publisher.publish(twist)
+
+    # DWA notes obstacles as points, so we take all lidar hits and store them as points in the array
+    # if invalid we just continue
+    def lidar_scan_to_obstacle_points(self, scan):
         points = []
         for i, range_beam_i in enumerate(scan.ranges):
             if math.isinf(range_beam_i) or math.isnan(range_beam_i) or (range_beam_i < scan.range_min) or (range_beam_i > scan.range_max):
@@ -102,19 +122,87 @@ class DwaNode(Node):
             
         return points
 
+    # the waypoint is in odom, but obstacle points in robot frame. change waypoint to robot frame
+    # e.g robot position = (3,2), yaw = 0, waypoint = (5,2)
+    # function returns (2,0) i.e. waypoint is straight ahead
+    # if yaw was 90 degrees, it would return (0,-2), i.e. waypoint is 2m to the right. (remember +yaw means left turning)
+    # goal_wrt_robot means "with respect to"
+    def goal_wrt_robot(self, waypoint_x, waypoint_y):
+
+        # difference between robots current point and the waypoint
+        # rotate it by the current yaw and then return the waypoint relative to the robot
+
+        distance_to_goal_x = waypoint_x - self.odom_x
+        distance_to_goal_y = waypoint_y - self.odom_y
+
+        goal_x = math.cos(self.odom_yaw)*distance_to_goal_x + math.sin(self.odom_yaw)*distance_to_goal_y
+        goal_y = math.cos(self.odom_yaw)*distance_to_goal_y - math.sin(self.odom_yaw)*distance_to_goal_x
+       
+        return goal_x, goal_y
+
+
+    # the lowest and highest velocities it can reach from its current (self.odom_) velocity
+    # i.e what is possible within the next self.dt time (in our case, its 0.1 which is also how often we do a cycle)
+    def dynamic_window(self):
+        v_low  = max(0.0        , self.odom_v - self.acc_v * self.dt)
+        v_high = min(self.max_v , self.odom_v + self.acc_v * self.dt)
+
+        w_low  = max(-self.max_w, self.odom_w - self.acc_w * self.dt)
+        w_high = min(self.max_w , self.odom_w + self.acc_w * self.dt)
+
+
+        return v_low, v_high, w_low, w_high
+
+
+    # simulates the robots movement along the velocities
+    # returns the ENTIRE TRAJECTORY, not just the final position
+    # important because then we can check collisions along the whole trajectory
+    def simulate_trajectory(self, v, w):
+        x = y = theta = 0.0
+
+        trajectory = []
+
+        repeat_this_many_times = int(self.sim_time/self.dt)
+
+        for _ in range(repeat_this_many_times):
+            theta += w * self.dt
+            x     += v * math.cos(theta) * self.dt
+            y     += v * math.sin(theta) * self.dt
+
+            trajectory.append((x,y))
+
+        return trajectory
+
+    
+    def score(self, trajectory, points, goal, v):
+        clearance = float('inf')
+
+        for trajectory_x, trajectory_y in trajectory:
+            for point_x, point_y in points:
+                d = math.hypot(trajectory_x - point_x, trajectory_y - point_y)
+                if d < self.robot_radius:
+                    return None          
+                clearance = min(clearance, d)
+
+        clearance = min(clearance, 1.0)
+
+        final_x, final_y = trajectory[-1] # final ones are the last points in trajectory
+        distance_to_goal = math.hypot(final_x-goal[0], final_y - goal[1])
+
+        score = (-self.weight_of_goal * distance_to_goal + self.weight_of_clearance * clearance + self.weight_of_velocity * v)
+
+        
+        return score
+    
+    
     def tick(self):
         # if empty we return
         if (self.latest_odom is None) or (self.latest_vlm_msg is None) or (self.latest_scan is None):
             self.publish_plan(0.0, 0.0)
             return
 
-        points = self.scan_to_points(self.latest_scan)
-        if points:
-            closest = min(points, key=lambda p: math.hypot(p[0], p[1]))
-            self.get_logger().info(str([(round(x, 2), round(y, 2)) for x, y in points]),throttle_duration_sec=1.0)                
-        
-        
-        
+        points = self.lidar_scan_to_obstacle_points(self.latest_scan)
+            
         vlm_status = self.latest_vlm_msg.status
         
         if (vlm_status == "search_left"):
@@ -138,10 +226,60 @@ class DwaNode(Node):
             if distance_to_waypoint <= self.waypoint_tolerance:
                 self.publish_plan(0.0, 0.0)
                 return
-            else:
-                self.publish_plan(0.0, 0.0) # TODO dwa implementation
+            else: 
+            ##################################################################################################################
+            # actual DWA implemented here
+
+
+                goal = self.goal_wrt_robot(waypoint_x, waypoint_y)
+
+                v_low, v_high, w_low, w_high = self.dynamic_window()
+
+                # we have v_samples, w_samples number of seperations (look at params at the top)
+                # we split the highest and lowest velocity from dynamic_window function into (that many candidates - 1) steps
+                # e.g if we have v_low = 0.02, v_high = 0.07, the array is [0.02, 0.03, 0.04, 0.05, 0.06, 0.07]
+                velocity_candidates = []
+                for i in range(self.v_samples):
+                    v_cand = v_low + i * (v_high - v_low) / (self.v_samples - 1)
+                    velocity_candidates.append(v_cand)
+
+                # same logic here
+                w_velocity_candidates = []
+                for i in range(self.w_samples):
+                    w_cand = w_low + i * (w_high - w_low) / (self.w_samples - 1)
+                    w_velocity_candidates.append(w_cand)                    
+
+
+                # initialize the score and final best values
+                best_score = float('-inf')
+                best_v     = None
+                best_w     = None
+
+                # loop through each pair (v x w), compute score and update best score, best_v, best_w
+                for v in velocity_candidates:
+                    for w in w_velocity_candidates:
+
+                        trajectory = self.simulate_trajectory(v,w)
+
+                        candidate_score = self.score(trajectory, points, goal, v)
+
+                        if candidate_score is None: continue
+
+                        if candidate_score > best_score:
+                            best_score = candidate_score
+                            best_v = v
+                            best_w = w
+
+
+                # if we dont have one, then we stop, otherwise publish
+                if best_v is None: 
+                    self.publish_plan(0.0, 0.0)
+                    return
+
+                self.publish_plan(best_v, best_w)
+
                 return
-        
+
         else: # arrived or not_found, we just sit still
             self.publish_plan(0.0, 0.0)
             return
