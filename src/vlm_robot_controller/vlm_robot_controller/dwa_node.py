@@ -144,11 +144,14 @@ class DwaNode(Node):
     # the lowest and highest velocities it can reach from its current (self.odom_) velocity
     # i.e what is possible within the next self.dt time (in our case, its 0.1 which is also how often we do a cycle)
     def dynamic_window(self):
-        v_low  = max(0.0        , self.odom_v - self.acc_v * self.dt)
-        v_high = min(self.max_v , self.odom_v + self.acc_v * self.dt)
+        v_now = min(max(self.odom_v, 0.0), self.max_v)
+        w_now = min(max(self.odom_w, -self.max_w), self.max_w)
 
-        w_low  = max(-self.max_w, self.odom_w - self.acc_w * self.dt)
-        w_high = min(self.max_w , self.odom_w + self.acc_w * self.dt)
+        v_low  = max(0.0        , v_now - self.acc_v * self.dt)
+        v_high = min(self.max_v , v_now + self.acc_v * self.dt)
+
+        w_low  = max(-self.max_w, w_now - self.acc_w * self.dt)
+        w_high = min(self.max_w , w_now + self.acc_w * self.dt)
 
 
         return v_low, v_high, w_low, w_high
@@ -276,6 +279,11 @@ class DwaNode(Node):
                     self.publish_plan(0.0, 0.0)
                     return
 
+                self.get_logger().info(
+                            f"best v={best_v:.3f} w={best_w:.3f} score={best_score:.3f}",
+                            throttle_duration_sec=0.5)
+
+                
                 self.publish_plan(best_v, best_w)
 
                 return
