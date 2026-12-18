@@ -11,13 +11,21 @@ class DwaNode(Node):
     def __init__(self):
         super().__init__('dwa_node')
 
-        self.declare_parameter('max_v', 0.1) # m/s      max velocity
-        self.declare_parameter('max_w', 0.5) # rad/s    max angular velocity
-        self.declare_parameter('acc_v', 0.5) # m/s^2    
-        self.declare_parameter('acc_w', 2.0) # rad/s^2 
+        self.declare_parameter('max_v', 0.1)    # m/s      max velocity
+        self.declare_parameter('max_w', 0.5)    # rad/s    max angular velocity
+        self.declare_parameter('acc_v', 0.5)    # m/s^2    
+        self.declare_parameter('acc_w', 2.0)    # rad/s^2 
+        self.declare_parameter('w_search', 0.3) # not DWA, its fixed turning speed when VLM says search_left/right
+        
 
-        self.declare_parameter('w_search', 0.3)            # not DWA, its fixed turning speed when VLM says search_left/right
+        self.max_v    = self.get_parameter('max_v').get_parameter_value().double_value
+        self.max_w    = self.get_parameter('max_w').get_parameter_value().double_value
+        self.acc_v    = self.get_parameter('acc_v').get_parameter_value().double_value
+        self.acc_w    = self.get_parameter('acc_w').get_parameter_value().double_value
+        self.w_search = self.get_parameter('w_search').get_parameter_value().double_value
 
+        self.declare_parameter('lidar_offset_x', -0.064)
+        self.lidar_offset_x = self.get_parameter('lidar_offset_x').get_parameter_value().double_value
 
         # we take (v x w) 6 x 21 pairs of samples to try them. 126 checks is cheap in python
         # w samples odd so that straight line (w=0) always an option
@@ -30,17 +38,12 @@ class DwaNode(Node):
         self.declare_parameter('robot_radius', 0.22)       # taken from waffle_pi
         self.declare_parameter('waypoint_tolerance', 0.05) 
 
-        self.max_v = self.get_parameter('max_v').get_parameter_value().double_value
-        self.max_w = self.get_parameter('max_w').get_parameter_value().double_value
-        self.acc_v = self.get_parameter('acc_v').get_parameter_value().double_value
-        self.acc_w = self.get_parameter('acc_w').get_parameter_value().double_value
 
         self.v_samples          = self.get_parameter('v_samples').get_parameter_value().integer_value
         self.w_samples          = self.get_parameter('w_samples').get_parameter_value().integer_value
         self.sim_time           = self.get_parameter('sim_time').get_parameter_value().double_value
         self.robot_radius       = self.get_parameter('robot_radius').get_parameter_value().double_value
         self.waypoint_tolerance = self.get_parameter('waypoint_tolerance').get_parameter_value().double_value
-        self.w_search           = self.get_parameter('w_search').get_parameter_value().double_value
 
         self.latest_vlm_msg = None
         self.latest_odom    = None 
@@ -83,11 +86,34 @@ class DwaNode(Node):
         msg.data = [float(v), float(w)] * 3
         self.plan_publisher.publish(msg)
 
+    def scan_to_points(self, scan):
+        # DWA note obstacles as points, so we take all lidar hits as points and store in the array
+        # if its inf or nan we continue (i.e. skip and go to next iteration)
+        points = []
+        for i, range_beam_i in enumerate(scan.ranges):
+            if math.isinf(range_beam_i) or math.isnan(range_beam_i) or (range_beam_i < scan.range_min) or (range_beam_i > scan.range_max):
+                continue
+
+            angle_beam_i = scan.angle_min + i * scan.angle_increment
+            x_beam_i = range_beam_i * math.cos(angle_beam_i) + self.lidar_offset_x
+            y_beam_i = range_beam_i * math.sin(angle_beam_i)
+
+            points.append((x_beam_i, y_beam_i)) # do as tuple so we can easily tell the points
+            
+        return points
+
     def tick(self):
         # if empty we return
-        if (self.latest_odom is None) or (self.latest_vlm_msg is None):
+        if (self.latest_odom is None) or (self.latest_vlm_msg is None) or (self.latest_scan is None):
             self.publish_plan(0.0, 0.0)
             return
+
+        points = self.scan_to_points(self.latest_scan)
+        if points:
+            closest = min(points, key=lambda p: math.hypot(p[0], p[1]))
+            self.get_logger().info(str([(round(x, 2), round(y, 2)) for x, y in points]),throttle_duration_sec=1.0)                
+        
+        
         
         vlm_status = self.latest_vlm_msg.status
         
