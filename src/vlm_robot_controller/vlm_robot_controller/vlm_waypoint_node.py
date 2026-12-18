@@ -55,28 +55,28 @@ def stamp_to_seconds(stamp):
 
 class VLMWaypointNode(Node):
     def __init__(self):
-        super().__init__('vlm_waypoint_node')       
+        super().__init__('vlm_waypoint_node')    
+
         self.goal_name = "green box"
         self.goal_reached = False
         self.client = anthropic.Anthropic()
         self.bridge = CvBridge()
         self.marker_publisher = self.create_publisher(Marker, '/vlm_waypoint_marker', 10)
 
-
-        # CSV logging directory
+        ###################################### CSV Logging Directory #####################################################        
+        
         self.declare_parameter('log_dir', '~/vlm_logs')
         log_dir = self.get_parameter('log_dir').value
 
         folder = os.path.expanduser(log_dir)
         os.makedirs(folder, exist_ok=True)
 
-        
+        # CSV parameters so we can change from the terminal itself
         self.declare_parameter('run_label', 'test')
-        label = self.get_parameter('run_label').value # we decalre it here so we can change it every time from terminal simply
+        label = self.get_parameter('run_label').value
         filename = f"{label}_" + datetime.now().strftime("%Y%m%d_%H%M%S.csv")
 
         # Unique filename for this run
-        #filename = datetime.now().strftime("run_%Y%m%d_%H%M%S_%f.csv")
         path = os.path.join(folder, filename)
 
         # Open CSV and write header
@@ -89,6 +89,10 @@ class VLMWaypointNode(Node):
         self.csv_writer.writeheader()
 
         self.get_logger().info(f"CSV logging to: {path}")
+
+        ##################################################################################################################
+
+
 
         self.locked_search_direction = None  # first turning direction per turn is locked so that we dont oscillate
         self.previous_search_yaw     = None  # the angle of the turning, not search_left or search_right; initially none (i.e. turn 1 doesnt have a previous angle)
@@ -107,27 +111,27 @@ class VLMWaypointNode(Node):
         self.declare_parameter('max_waypoint_distance', 2.0)
         self.declare_parameter('model_name', 'claude-haiku-5-5')
         self.declare_parameter('waypoint_to_goal_margin', 0.3)
-        self.declare_parameter('arrival_tolerance', 0.1)#meters
+        self.declare_parameter('arrival_tolerance', 0.1) # m
         
 
-        self.min_call_interval = self.get_parameter('min_call_interval').get_parameter_value().double_value
-        self.max_calls = self.get_parameter('max_calls').get_parameter_value().integer_value
-        self.max_waypoint_distance = self.get_parameter('max_waypoint_distance').get_parameter_value().double_value
-        self.model_name = self.get_parameter('model_name').get_parameter_value().string_value 
+        self.min_call_interval       = self.get_parameter('min_call_interval').get_parameter_value().double_value
+        self.max_calls               = self.get_parameter('max_calls').get_parameter_value().integer_value
+        self.max_waypoint_distance   = self.get_parameter('max_waypoint_distance').get_parameter_value().double_value
+        self.model_name              = self.get_parameter('model_name').get_parameter_value().string_value 
         self.waypoint_to_goal_margin = self.get_parameter('waypoint_to_goal_margin').get_parameter_value().double_value
-        self.arrival_tolerance = self.get_parameter('arrival_tolerance').get_parameter_value().double_value
+        self.arrival_tolerance       = self.get_parameter('arrival_tolerance').get_parameter_value().double_value
         
 
-        self.cap_reached = False
-        self.call_counter = 0
+        self.cap_reached    = False
+        self.call_counter   = 0
         self.last_call_time = None # time of last LLM call
 
-        # None, not 0.0 because that is a valid position
+        # None, because 0.0 is a valid position
         self.latest_image = None
-        self.latest_scan = None
-        self.latest_odom = None
+        self.latest_scan  = None
+        self.latest_odom  = None
 
-        self.last_img_stamp = None  # Timestamp of the last image processed
+        self.last_img_stamp  = None  # Timestamp of the last image processed
         self.last_scan_stamp = None 
 
         # subcriptions
@@ -140,10 +144,10 @@ class VLMWaypointNode(Node):
         # publisher with your own message type
         self.waypoint_publisher = self.create_publisher(VlmWaypoints, '/vlm_waypoints', 10)
 
-        # timer: calls self.tick every 0.1 s
-        self.create_timer(0.1, self.tick)
         
-
+        self.create_timer(0.1, self.tick) # calls self.tick every 0.1s
+        
+    ####################### Callback Functions, one per subscription##################################################
     def image_callback(self, msg): 
         self.latest_image = msg
 
@@ -164,11 +168,12 @@ class VLMWaypointNode(Node):
         siny_cosp = 2 * (q.w * q.z + q.x * q.y)
         cosy_cosp = 1 - 2 * (q.y * q.y + q.z * q.z)
         self.odom_yaw = math.atan2(siny_cosp, cosy_cosp)
+    ##################################################################################################################
 
     def build_prompt(self):
         # build the prompt for the LLM
         prompt = f"""
-        You see the robot´s front camera image. Your task is to navigate the robot to the goal: {self.goal_name}.
+        You see the robot's front camera image. Your task is to navigate the robot to the goal: {self.goal_name}.
         You are given an image with dimensions {self.latest_image.width}x{self.latest_image.height} pixels.
         You must tell us go (target is visible), search_left/search_right (it isn't visible, and you'd look this way) or arrived (robot is right in front of it). You must also
         give us 1 waypoint for go, empty list otherwise. These will be coordinates (u,v) based on the pixels. u from 0 - 639 (left to right),
@@ -220,6 +225,7 @@ class VLMWaypointNode(Node):
             self.csv_row["tokens_out"] = response.usage.output_tokens
             self.csv_row["stop_reason"] = response.stop_reason
 
+            # Save information to print in terminal
             self.log_lines.append(
                 f"{'api':<9}: latency = {latency:.2f}s || "
                 f"tokens_in = {response.usage.input_tokens} || "
@@ -234,7 +240,6 @@ class VLMWaypointNode(Node):
                 return None
 
             text = next(b.text for b in response.content if b.type == "text")
-            #vlm_answer = json.loads(response.content[0].text)   # → dict: vlm_answer["status"], vlm_answer["waypoints"], vlm_answer["reason"]
             vlm_answer = json.loads(text)
 
 
@@ -254,28 +259,35 @@ class VLMWaypointNode(Node):
     
     def tick(self):
 
+        # if no info, wait and return
+        
         if self.latest_image is None or self.latest_scan is None or self.latest_odom is None or self.fx is None or self.cx is None:
             self.get_logger().info(
                 "Waiting for image, scan, odometry and camera info...",
                 throttle_duration_sec=2.0
             )
             return
-        
+
+        # if too many calls, stop calling
         if self.cap_reached:
             return
 
+        # if we go past the max calls, set the flag true
         if self.call_counter >= self.max_calls:
             self.get_logger().info(f"Counter exceeded {self.max_calls}. No further processing.")
             self.cap_reached = True
-            return #"Counter exceeded. No further processing."
+            return 
 
+        # if the last call time is too quick (i.e. before the call interval) (here we limit to every 1s)
         if self.last_call_time is not None and (time.monotonic() - self.last_call_time) < self.min_call_interval:
             return
-
-        if self.search_failed: # we turned in a 360° and couldnt find the box 
+        
+        # we turned in a 360° and couldnt find the box 
+        if self.search_failed: 
             return
-
-        if self.goal_reached: #we reached the box
+        
+        #we reached the box
+        if self.goal_reached: 
             return
 
         # Check whether a new camera image is available
@@ -296,12 +308,11 @@ class VLMWaypointNode(Node):
         # for clean logs im using this format:
         self.log_lines = [f"\n=============== call {self.call_counter}/{self.max_calls} ==============="]
 
-        #image = self.latest_image
         scan = self.latest_scan
         odom = self.latest_odom
         robot_x, robot_y, robot_yaw = self.odom_x, self.odom_y, self.odom_yaw
 
-        # Create a fresh CSV row for this call
+        # Create a fresh CSV row for every call
         self.csv_row = {
             "call": self.call_counter,
             "wall_time": datetime.now().isoformat(timespec='milliseconds'),
@@ -319,7 +330,8 @@ class VLMWaypointNode(Node):
         
         self.last_call_time = time.monotonic()
 
-        # we need this 3 step thingy because we need the image as text.
+        # we need this 3 step thingy because we need the image as text
+        # if it fails to convert we just return
         try:
             cv_image = self.bridge.imgmsg_to_cv2(image, desired_encoding='bgr8')
             success, buffer = cv2.imencode('.jpg', cv_image)
@@ -337,25 +349,26 @@ class VLMWaypointNode(Node):
                     self.compile_logs()
                     return
 
-        self.last_img_stamp = img_stamp
+        self.last_img_stamp  = img_stamp
         self.last_scan_stamp = scan_stamp
 
         vlm_answer = self.call_vlm(image_as_base64)
 
+        # if no reply, return
         if vlm_answer is None:
             self.compile_logs() 
             return
         
         # Record VLM answer
         self.csv_row["vlm_status"] = vlm_answer["status"]
-        self.csv_row["reason"] = vlm_answer["reason"]
+        self.csv_row["reason"]     = vlm_answer["reason"]
 
         # Only the first waypoint (might expand to 3 later)
         if vlm_answer["waypoints"]:
             self.csv_row["u"] = vlm_answer["waypoints"][0]["u"]
             self.csv_row["v"] = vlm_answer["waypoints"][0]["v"]
 
-        
+        # log stuff
         self.log_lines.append(
             f"{'answer':<9}: status = {vlm_answer['status']} || "
             f"pixels = {[(p['u'], p['v']) for p in vlm_answer['waypoints']]}"
@@ -369,20 +382,24 @@ class VLMWaypointNode(Node):
             f"{'pose':<9}: ({robot_x:.2f}, {robot_y:.2f}, {robot_yaw:.2f})"
         )
 
+        # if we get incorrect answers for whatever reason, return
         if vlm_answer["status"] not in ("go", "search_left", "search_right", "arrived"):
             self.log_lines.append("Check: Invalid status")
             self.csv_row["note"] = "Invalid VLM status"
             self.compile_logs()
             return
-        
+
+
         if vlm_answer["status"] == "go":
 
+            # first check if number of waypoints is valid (between 1-3 inclusive)
             if len(vlm_answer["waypoints"]) > 3 or len(vlm_answer["waypoints"]) < 1:
                 self.log_lines.append("Check: Invalid number of waypoints")
                 self.csv_row["note"] = "Expected exactly one waypoint"
                 self.compile_logs()
                 return
-
+            
+            # then check if each one is valid (within the pixel bounds of the image 480 x 640)
             for pixel in vlm_answer["waypoints"]:
                 if (pixel["u"] < 0) or (pixel["u"] > 639) or (pixel["v"] < 0) or (pixel["v"] > 479):
                     self.log_lines.append(f"Check: Coordinates out of range: ({pixel['u']}, {pixel['v']})")
@@ -394,16 +411,21 @@ class VLMWaypointNode(Node):
             waypoints_in_odom = []
             arrived_geometrically = False # need because VLM says arrived even though we can go closer
 
+            # i here because even if we have many waypoints we check arrival with only the first
             for i, pixel in enumerate(vlm_answer["waypoints"], start=1):
-                point_in_odom, distance_to_waypoint = self.pixel_to_odom(
-                    pixel["u"], scan, robot_x, robot_y, robot_yaw
-                )
+
+                # for each pixel, we convert to odom point
+                # we take only u because we dont need the vertical position, robot cant go up or down anyways
+                point_in_odom, distance_to_waypoint = self.pixel_to_odom(pixel["u"], scan, robot_x, robot_y, robot_yaw)
+
                 if point_in_odom is None:
-                    self.log_lines.append("No valid waypoints") # right now we get only 1 waypoint
+                    self.log_lines.append("No valid waypoints") 
                     continue
-                
+
+                # if we are within the arrival tolerance of the wapyoint, we set the flag true
+                # we only check the first waypoint, and drop any further ones
                 if (distance_to_waypoint <= self.arrival_tolerance): 
-                    if i == 1: # only check the first waypoint, drop the others (in case we expand to 3)
+                    if i == 1:
                         arrived_geometrically = True
                         self.log_lines.append("Geometric arrival achieved.")
                         break
@@ -411,8 +433,12 @@ class VLMWaypointNode(Node):
                         self.log_lines.append("waypoint dropped")
                         continue
 
+                # we put it in the list
                 waypoints_in_odom.append(point_in_odom)
 
+            # if we arrive, log and continue (reset values and in the next call it stops)
+            # elif waypoints_list empty, log and return
+            # otherwise, we have a waypoint and didnt arrive, so we put a marker there (can see in RVIZ)
             if arrived_geometrically:
                 waypoints_in_odom = []
                 published_status = "arrived"
@@ -427,27 +453,40 @@ class VLMWaypointNode(Node):
                     self.csv_row["note"] = "No valid waypoints after conversion"
                 self.compile_logs()
                 return
+            
             else:
-                marker = Marker()
-                marker.header.stamp = image.header.stamp
-                marker.header.frame_id = 'odom'
-                marker.ns = 'vlm'
-                marker.id = 0 # we use the same id, so every next sphere (waypoint) replaces the previous one
-                marker.type = Marker.SPHERE
-                marker.action = Marker.ADD
-                marker.pose.position = waypoints_in_odom[0] # the waypoint is where the marker should be
+                # we use the same id, so every next sphere (waypoint) replaces the previous one
+                marker                    = Marker()
+                marker.header.stamp       = image.header.stamp
+                marker.header.frame_id    = 'odom'
+                marker.ns                 = 'vlm'
+                marker.id                 = 0 
+
+                # make it a sphere and ADD (i.e. tell rviz to make or update a marker)
+                marker.type               = Marker.SPHERE
+                marker.action             = Marker.ADD
+                
+                # the waypint where we put the marker
+                marker.pose.position      = waypoints_in_odom[0] # the waypoint is where the marker should be
                 marker.pose.orientation.w = 1.0
-                marker.scale.x = marker.scale.y = marker.scale.z = 0.15 #sphere of diameter 15cm (fits in a 15x15x15cm box)
-                marker.color.r = 0.87
-                marker.color.g = 0.96
-                marker.color.b = 0.55
-                marker.color.a = 1.0
+
+                # sphere of diameter 15cm (i.e. fits in a 15cm x 15cm x 15cm box)
+                marker.scale.x            = 0.15
+                marker.scale.y            = 0.15
+                marker.scale.z            = 0.15 
+
+                # color and opacity (color.a)
+                marker.color.r            = 0.87
+                marker.color.g            = 0.96
+                marker.color.b            = 0.55
+                marker.color.a            = 1.0
+
                 self.marker_publisher.publish(marker)
 
 
                 
 
-            # on a go, we reset all value
+            # on a go, we reset all values
             self.search_turn_total = 0.0
             self.search_failed = False
             self.locked_search_direction = None
@@ -457,20 +496,24 @@ class VLMWaypointNode(Node):
 
         elif (vlm_answer["status"] == "search_left") or (vlm_answer["status"] == "search_right"):
             waypoints_in_odom = []
-            
+
+            # lock a search direction if there is non (at temp = 1, we get left and right random so it oscillates)
             if (self.locked_search_direction is None):
                 self.locked_search_direction = vlm_answer["status"]
 
-            if (self.previous_search_yaw is not None): # its only none on the first turn, since it hasnt turned yet
-                yaw_now  = robot_yaw # not self.odom_yaw
-                yaw_prev = self.previous_search_yaw
+            # its only none on first turn, since it hasnt turned yet
+            # if it has value, we take the current yaw and compare to previous yaw, then add the difference to the running total
+
+            if (self.previous_search_yaw is not None): 
+                yaw_now    = robot_yaw # current robot yaw not self.odom_yaw
+                yaw_prev   = self.previous_search_yaw
                 difference = yaw_now - yaw_prev
-                delta = math.atan2(math.sin(difference), math.cos(difference))
+                delta      = math.atan2(math.sin(difference), math.cos(difference))
+
                 self.search_turn_total += abs(delta)
             
             published_status = self.locked_search_direction    
-            self.previous_search_yaw = robot_yaw # snapshot yaw not self.odom_yaw
-
+            self.previous_search_yaw = robot_yaw 
 
             # if we get to 360° then we "give up". the actual stop happens on the next api call since thats when the flag is checked
             if (self.search_turn_total >= 2 * math.pi):
@@ -502,18 +545,20 @@ class VLMWaypointNode(Node):
 
 
         # building the message
-        msg = VlmWaypoints()
-        msg.header.stamp = image.header.stamp   # capture time
+        msg                 = VlmWaypoints()
+        msg.header.stamp    = image.header.stamp   # capture time
         msg.header.frame_id = 'odom'
-        msg.status = published_status
-        msg.waypoints = waypoints_in_odom
-        msg.reason = vlm_answer["reason"]      
+        msg.status          = published_status
+        msg.waypoints       = waypoints_in_odom
+        msg.reason          = vlm_answer["reason"]      
         self.waypoint_publisher.publish(msg)
         self.compile_logs()
 
 
     def pixel_to_odom(self, u, scan, x, y, yaw):
 
+        # find the angle where the waypoint is (i.e. how to to turn basically ish)
+        # then convert it to which beam(s) are pointing there
         theta = -math.atan((u - self.cx) / self.fx)
 
         # can land in the middle of two beams
@@ -528,7 +573,8 @@ class VLMWaypointNode(Node):
         self.csv_row["beam_index_lower"] = beam_index_lower
         self.csv_row["beam_index_upper"] = beam_index_upper
 
-        if not (0 <= beam_index_lower < len(scan.ranges) and 0 <= beam_index_upper < len(scan.ranges)): # if indices not in range return none for point and distance
+        # if indices not in range return none for point and distance
+        if not (0 <= beam_index_lower < len(scan.ranges) and 0 <= beam_index_upper < len(scan.ranges)):
             self.log_lines.append(f"geometry : invalid beam indices ({beam_index_lower}, {beam_index_upper})")
             self.csv_row["note"] = "Invalid LiDAR beam indices"
             return None, None
@@ -538,7 +584,6 @@ class VLMWaypointNode(Node):
         lower_range = scan.ranges[beam_index_lower]
         upper_range = scan.ranges[beam_index_upper]
 
-        # CSV: raw LiDAR measurements
         self.csv_row["range_lower"] = lower_range
         self.csv_row["range_upper"] = upper_range
 
