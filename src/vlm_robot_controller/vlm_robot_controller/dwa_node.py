@@ -7,67 +7,110 @@ from vlm_interfaces.msg import VlmWaypoints
 from std_msgs.msg import Float64MultiArray
 from geometry_msgs.msg import Twist
 import time
+import csv, os
+from datetime import datetime
+from visualization_msgs.msg import Marker
+from geometry_msgs.msg import Point
+
+FIELDS = [
+    "wall_time", "odom_stamp",
+    "mode",                       # stop / hold / search_left / search_right / dwa / no_candidate
+    "robot_x", "robot_y", "robot_yaw", "odom_v", "odom_w",
+    "waypoint_x", "waypoint_y", "distance_to_waypoint",
+    "best_v", "best_w", "best_score",
+    "n_valid",                    # how many candidates were collision-free
+    "n_memory",                   # len(self.obstacle_memory)
+    "dwa_ms",
+]
 
 
 class DwaNode(Node):
     def __init__(self):
         super().__init__('dwa_node')
 
-        self.declare_parameter('max_v', 0.1)    # m/s      max velocity
-        self.declare_parameter('max_w', 0.5)    # rad/s    max angular velocity
-        self.declare_parameter('acc_v', 0.5)    # m/s^2    
-        self.declare_parameter('acc_w', 2.0)    # rad/s^2 
+
+        ###################################### CSV Logging Directory #######################################################        
+        self.declare_parameter('log_dir', '~/dwa_logs')
+        log_dir = self.get_parameter('log_dir').value
+
+        folder = os.path.expanduser(log_dir)
+        os.makedirs(folder, exist_ok=True)
+
+        # CSV parameters so we can change from the terminal itself
+        self.declare_parameter('run_label', 'test')
+        label = self.get_parameter('run_label').value
+        filename = f"{label}_" + datetime.now().strftime("%Y%m%d_%H%M%S.csv")
+        
+
+        # Unique filename for this run
+        path = os.path.join(folder, filename)
+
+        # Open CSV and write header
+        self.csv_file = open(path, 'x', newline='') # remember to close at the end in main
+        self.csv_writer = csv.DictWriter(
+            self.csv_file,
+            fieldnames=FIELDS,
+            restval=''
+        )
+        self.csv_writer.writeheader()
+
+        self.get_logger().info(f"CSV logging to: {path}")
+
+        ####################################################################################################################
+        ############################################ PARAMETERS ############################################################        
+
+        self.declare_parameter('max_v', 0.1)    # max velocity
+        self.declare_parameter('max_w', 0.5)    # max angular velocity
+        self.declare_parameter('acc_v', 0.5)        
+        self.declare_parameter('acc_w', 2.0)    
         self.declare_parameter('w_search', 0.3) # not DWA, its fixed turning speed when VLM says search_left/right
         self.declare_parameter('lidar_offset_x', -0.064)
-
-        self.max_v          = self.get_parameter('max_v').get_parameter_value().double_value
-        self.max_w          = self.get_parameter('max_w').get_parameter_value().double_value
-        self.acc_v          = self.get_parameter('acc_v').get_parameter_value().double_value
-        self.acc_w          = self.get_parameter('acc_w').get_parameter_value().double_value
-        self.w_search       = self.get_parameter('w_search').get_parameter_value().double_value
-        self.lidar_offset_x = self.get_parameter('lidar_offset_x').get_parameter_value().double_value
-
-
-        # v x w (=126) pairs, w odd so that w=0 (straight) is always an option
-        # dwa simulates each pair for sim_time seconds
-        # within 0.05m of waypoint -> stop
-        self.declare_parameter('v_samples', 6)             
+        
+        self.declare_parameter('v_samples', 6)             # v x w (=126) pairs, w odd so that w=0 (straight) is always an option
         self.declare_parameter('w_samples', 21)            
-        self.declare_parameter('sim_time', 5.0)            
+        self.declare_parameter('sim_time', 5.0)            # dwa simulates each pair for sim_time seconds
         self.declare_parameter('robot_radius', 0.27)       
-        self.declare_parameter('waypoint_tolerance', 0.05) 
-
-        self.v_samples          = self.get_parameter('v_samples').get_parameter_value().integer_value
-        self.w_samples          = self.get_parameter('w_samples').get_parameter_value().integer_value
-        self.sim_time           = self.get_parameter('sim_time').get_parameter_value().double_value
-        self.robot_radius       = self.get_parameter('robot_radius').get_parameter_value().double_value
-        self.waypoint_tolerance = self.get_parameter('waypoint_tolerance').get_parameter_value().double_value
-
+        self.declare_parameter('waypoint_tolerance', 0.05) # within 0.05m of waypoint -> stop
 
         self.declare_parameter('weight_of_goal', 1.0)    
         self.declare_parameter('weight_of_clearance', 0.5)
         self.declare_parameter('weight_of_velocity', 0.1) 
         self.declare_parameter('weight_of_heading', 0.0)
 
+        self.declare_parameter('memory_time',  30.0)
+        self.declare_parameter('memory_cell', 0.05)
+        self.declare_parameter('memory_range', 1.3)
+
+        self.max_v               = self.get_parameter('max_v').get_parameter_value().double_value
+        self.max_w               = self.get_parameter('max_w').get_parameter_value().double_value
+        self.acc_v               = self.get_parameter('acc_v').get_parameter_value().double_value
+        self.acc_w               = self.get_parameter('acc_w').get_parameter_value().double_value
+        self.w_search            = self.get_parameter('w_search').get_parameter_value().double_value
+        self.lidar_offset_x      = self.get_parameter('lidar_offset_x').get_parameter_value().double_value
+
+        self.v_samples           = self.get_parameter('v_samples').get_parameter_value().integer_value
+        self.w_samples           = self.get_parameter('w_samples').get_parameter_value().integer_value
+        self.sim_time            = self.get_parameter('sim_time').get_parameter_value().double_value
+        self.robot_radius        = self.get_parameter('robot_radius').get_parameter_value().double_value
+        self.waypoint_tolerance  = self.get_parameter('waypoint_tolerance').get_parameter_value().double_value
+        
         self.weight_of_goal      = self.get_parameter('weight_of_goal').get_parameter_value().double_value
         self.weight_of_clearance = self.get_parameter('weight_of_clearance').get_parameter_value().double_value
         self.weight_of_velocity  = self.get_parameter('weight_of_velocity').get_parameter_value().double_value
         self.weight_of_heading   = self.get_parameter('weight_of_heading').get_parameter_value().double_value
 
+        self.memory_time         = self.get_parameter('memory_time').get_parameter_value().double_value
+        self.memory_cell         = self.get_parameter('memory_cell').get_parameter_value().double_value
+        self.memory_range        = self.get_parameter('memory_range').get_parameter_value().double_value
 
-        self.declare_parameter('memory_time',  30.0)
-        self.declare_parameter('memory_cell', 0.05)
-        self.declare_parameter('memory_range', 1.3)
+        ####################################################################################################################
 
-        self.memory_time  = self.get_parameter('memory_time').get_parameter_value().double_value
-        self.memory_cell  = self.get_parameter('memory_cell').get_parameter_value().double_value
-        self.memory_range = self.get_parameter('memory_range').get_parameter_value().double_value
 
         self.obstacle_memory = {}
         self.last_scan_stamp = None
 
 
-        # NEVER RUN THIS WITH TRUE WHILE SAFETY NODE IS RUNNING; OTHERWISE WE GET TWO NODES COMMANDING THE ROBOT
+        """NEVER RUN THIS WITH TRUE WHILE SAFETY NODE IS RUNNING; OTHERWISE WE GET TWO NODES COMMANDING THE ROBOT"""
         self.declare_parameter('direct_cmd_vel', False)
         self.direct_cmd_vel = self.get_parameter('direct_cmd_vel').get_parameter_value().bool_value
         self.get_logger().info(f"direct_cmd_vel = {self.direct_cmd_vel}")
@@ -76,14 +119,15 @@ class DwaNode(Node):
         self.latest_odom    = None 
         self.latest_scan    = None 
 
-
-        self.plan_publisher    = self.create_publisher(Float64MultiArray, '/parsed_plan', 10)
-        self.cmd_vel_publisher = self.create_publisher(Twist, '/cmd_vel', 10) 
+        ########################### PUBLISHERS AND SUBSCRIPTIONS ################################
+        self.plan_publisher       = self.create_publisher(Float64MultiArray, '/parsed_plan', 10)
+        self.cmd_vel_publisher    = self.create_publisher(Twist, '/cmd_vel', 10)
+        self.dwa_marker_publisher = self.create_publisher(Marker, '/dwa_markers', 10) 
 
         self.create_subscription(Odometry, '/odom', self.odom_callback, 10)
         self.create_subscription(LaserScan, '/scan', self.scan_callback, 10)
         self.create_subscription(VlmWaypoints, '/vlm_waypoints', self.vlm_callback, 10)
-
+        #########################################################################################
 
         self.dt = 0.1
         self.create_timer(self.dt, self.tick)
@@ -199,13 +243,13 @@ class DwaNode(Node):
         return trajectory
 
     
-    def score(self, trajectory, points, goal, v):
+    def score(self, trajectory, points, goal, v, collision_limit):
         clearance = float('inf')
 
         for trajectory_x, trajectory_y, _ in trajectory: # we dont use theta here, but trajectory still has it so _
             for point_x, point_y in points:
                 d = math.hypot(trajectory_x - point_x, trajectory_y - point_y)
-                if d < self.robot_radius:
+                if d < collision_limit:
                     return None          
                 clearance = min(clearance, d)
 
@@ -272,26 +316,64 @@ class DwaNode(Node):
     
     
     def tick(self):
+        dwa_info_dict = {
+            "odom_stamp": "",
+            "mode": "stop",
+            "robot_x": getattr(self, "odom_x", ""),
+            "robot_y": getattr(self, "odom_y", ""),
+            "robot_yaw": getattr(self, "odom_yaw", ""),
+            "odom_v": getattr(self, "odom_v", ""),
+            "odom_w": getattr(self, "odom_w", ""),
+            "waypoint_x": "",
+            "waypoint_y": "",
+            "distance_to_waypoint": "",
+            "best_v": "",
+            "best_w": "",
+            "best_score": "",
+            "n_valid": "",
+            "n_memory": len(self.obstacle_memory),
+            "dwa_ms": "",
+        }
+
+        if self.latest_odom is not None:
+            stamp = self.latest_odom.header.stamp
+            dwa_info_dict["odom_stamp"] = f"{stamp.sec}.{stamp.nanosec:09d}"
+        
         # if empty we return
         if (self.latest_odom is None) or (self.latest_vlm_msg is None) or (self.latest_scan is None):
             self.publish_plan(0.0, 0.0)
+            self.log_tick(dwa_info_dict)
             return
 
+
         self.update_obstacle_memory()
-        obstalce_points = self.memory_points_to_robot_frame()
+        obstacle_points = self.memory_points_to_robot_frame()
+
+        start_clearance = min((math.hypot(px, py) for px, py in obstacle_points), default=float('inf'))
+        collision_limit = min(self.robot_radius, start_clearance - 0.005)
+
+        dwa_info_dict["n_memory"] = len(self.obstacle_memory)
 
         vlm_status = self.latest_vlm_msg.status
         
         if (vlm_status == "search_left"):
+            dwa_info_dict["mode"] = "search_left"
             self.publish_plan(0.0, self.w_search)
+            self.log_tick(dwa_info_dict)
+
+            
         
         elif (vlm_status == "search_right"):
+            dwa_info_dict["mode"] = "search_right"
             self.publish_plan(0.0, -self.w_search)
+            self.log_tick(dwa_info_dict)
         
         elif (vlm_status== "go"):
             # if waypoints are empty
             if (not self.latest_vlm_msg.waypoints):
+                dwa_info_dict["mode"] = "hold"
                 self.publish_plan(0.0, 0.0)
+                self.log_tick(dwa_info_dict)
                 return
 
             waypoint   = self.latest_vlm_msg.waypoints[0]
@@ -300,14 +382,22 @@ class DwaNode(Node):
 
             # now see if distance is <= waypoint tolerance. if it is, stop. otherwise actions
             distance_to_waypoint = math.hypot(waypoint_x - self.odom_x, waypoint_y - self.odom_y)
+
+            dwa_info_dict["waypoint_x"] = waypoint_x
+            dwa_info_dict["waypoint_y"] = waypoint_y
+            dwa_info_dict["distance_to_waypoint"] = distance_to_waypoint
+
+
             if distance_to_waypoint <= self.waypoint_tolerance:
+                dwa_info_dict["mode"] = "hold"
                 self.publish_plan(0.0, 0.0)
+                self.log_tick(dwa_info_dict)
                 return
+            
             else: 
             ##################################################################################################################
             # actual DWA implemented here
                 t0 = time.monotonic()
-
 
                 goal = self.goal_wrt_robot(waypoint_x, waypoint_y)
 
@@ -329,9 +419,11 @@ class DwaNode(Node):
 
 
                 # initialize the score and final best values
-                best_score = float('-inf')
-                best_v     = None
-                best_w     = None
+                best_score      = float('-inf')
+                best_v          = None
+                best_w          = None
+                best_trajectory = None
+                n_valid         = 0
 
                 # loop through each pair (v x w), compute score and update best score, best_v, best_w
                 for v in velocity_candidates:
@@ -339,40 +431,110 @@ class DwaNode(Node):
 
                         trajectory = self.simulate_trajectory(v,w)
 
-                        candidate_score = self.score(trajectory, obstalce_points, goal, v)
+                        candidate_score = self.score(trajectory, obstacle_points, goal, v, collision_limit)
 
                         if candidate_score is None: continue
+
+                        n_valid += 1
 
                         if candidate_score > best_score:
                             best_score = candidate_score
                             best_v = v
                             best_w = w
+                            best_trajectory = trajectory
 
+                dwa_ms = 1000 * (time.monotonic() - t0)
+
+                dwa_info_dict["n_valid"] = n_valid
+                dwa_info_dict["dwa_ms"]  = dwa_ms
 
                 # if we dont have one, then we stop, otherwise publish
                 # i.e. all collide
-                if best_v is None: 
+                if best_v is None:
+                    dwa_info_dict["mode"] = "no_candidate" 
                     self.publish_plan(0.0, 0.0)
                     self.get_logger().warn(f"no collision-free candidate, mem={len(self.obstacle_memory)}", throttle_duration_sec=0.5)
+                    self.log_tick(dwa_info_dict)
                     return
 
-                self.get_logger().info(
-                            f"best v={best_v:.3f} w={best_w:.3f} score={best_score:.3f}"
-                            f"score={best_score:.3f} mem={len(self.obstacle_memory)}"
-                            f"ms={1000*(time.monotonic()-t0):.0f}",
-                            throttle_duration_sec=0.5)
+                # if valid candiate found
+                dwa_info_dict["mode"]       = "dwa"
+                dwa_info_dict["best_v"]     = best_v
+                dwa_info_dict["best_w"]     = best_w
+                dwa_info_dict["best_score"] = best_score
 
-                
+                self.get_logger().info(
+                    f"best v={best_v:.3f} w={best_w:.3f} score={best_score:.3f} "
+                    f"mem={len(self.obstacle_memory)} valid={n_valid} ms={dwa_ms:.0f}",
+                    throttle_duration_sec=0.5
+                    )
+
+                self.publish_dwa_markers(best_trajectory)
                 self.publish_plan(best_v, best_w)
+                self.log_tick(dwa_info_dict)
 
                 return
 
         else: # arrived or not_found, we just sit still
+            dwa_info_dict["mode"] = "stop"
             self.publish_plan(0.0, 0.0)
+            self.log_tick(dwa_info_dict)
             return
 
         return
 
+    def log_tick(self, dwa_info_dict):
+        dwa_info_dict["wall_time"] = datetime.now().isoformat(timespec='milliseconds')
+        self.csv_writer.writerow(dwa_info_dict)
+        self.csv_file.flush()
+
+    def publish_dwa_markers(self, trajectory):
+        stamp = self.get_clock().now().to_msg()
+
+        # Chosen DWA trajectory (blue)
+        marker = Marker()
+        marker.header.frame_id = 'odom'
+        marker.header.stamp = stamp
+        marker.ns = 'dwa'
+        marker.id = 0
+        marker.type = Marker.LINE_STRIP
+        marker.action = Marker.ADD
+        marker.pose.orientation.w = 1.0
+        marker.scale.x = 0.02
+        marker.color.b = 1.0
+        marker.color.a = 1.0    
+
+        odom_points = []
+
+        for x_robot, y_robot, _ in trajectory:
+            x_odom, y_odom = self.obstacles_from_robot_to_odom(x_robot, y_robot)
+            odom_points.append(
+                Point(x=float(x_odom), y=float(y_odom), z=0.0)
+            )
+
+        marker.points = odom_points
+        self.dwa_marker_publisher.publish(marker)
+
+        # Remembered obstacle points (red)
+        memory_marker = Marker()
+        memory_marker.header.frame_id = 'odom'
+        memory_marker.header.stamp = stamp
+        memory_marker.ns = 'obstacle_memory'
+        memory_marker.id = 1
+        memory_marker.type = Marker.POINTS
+        memory_marker.action = Marker.ADD
+        memory_marker.pose.orientation.w = 1.0
+        memory_marker.scale.x = 0.05
+        memory_marker.scale.y = 0.05
+        memory_marker.color.r = 1.0
+        memory_marker.color.a = 1.0
+
+        memory_marker.points = [
+            Point(x=float(x), y=float(y), z=0.0)
+            for x, y, t in self.obstacle_memory.values()
+        ]
+
+        self.dwa_marker_publisher.publish(memory_marker)
 
 def main(args=None):
 
@@ -383,6 +545,7 @@ def main(args=None):
     except KeyboardInterrupt:
         pass
     finally:
+        node.csv_file.close()
         node.destroy_node()
         rclpy.shutdown()
 
