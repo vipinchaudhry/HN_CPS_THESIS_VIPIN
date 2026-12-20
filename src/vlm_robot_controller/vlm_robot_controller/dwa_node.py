@@ -6,7 +6,7 @@ from sensor_msgs.msg import LaserScan # Import LaserScan message
 from vlm_interfaces.msg import VlmWaypoints
 from std_msgs.msg import Float64MultiArray
 from geometry_msgs.msg import Twist
-
+import time
 
 
 class DwaNode(Node):
@@ -33,8 +33,8 @@ class DwaNode(Node):
         # within 0.05m of waypoint -> stop
         self.declare_parameter('v_samples', 6)             
         self.declare_parameter('w_samples', 21)            
-        self.declare_parameter('sim_time', 3.0)            
-        self.declare_parameter('robot_radius', 0.22)       # taken from waffle_pi. point within this circle -> collision
+        self.declare_parameter('sim_time', 5.0)            
+        self.declare_parameter('robot_radius', 0.27)       
         self.declare_parameter('waypoint_tolerance', 0.05) 
 
         self.v_samples          = self.get_parameter('v_samples').get_parameter_value().integer_value
@@ -45,12 +45,27 @@ class DwaNode(Node):
 
 
         self.declare_parameter('weight_of_goal', 1.0)    
-        self.declare_parameter('weight_of_clearance', 0.2)
+        self.declare_parameter('weight_of_clearance', 0.5)
         self.declare_parameter('weight_of_velocity', 0.1) 
+        self.declare_parameter('weight_of_heading', 0.0)
 
         self.weight_of_goal      = self.get_parameter('weight_of_goal').get_parameter_value().double_value
         self.weight_of_clearance = self.get_parameter('weight_of_clearance').get_parameter_value().double_value
         self.weight_of_velocity  = self.get_parameter('weight_of_velocity').get_parameter_value().double_value
+        self.weight_of_heading   = self.get_parameter('weight_of_heading').get_parameter_value().double_value
+
+
+        self.declare_parameter('memory_time',  30.0)
+        self.declare_parameter('memory_cell', 0.05)
+        self.declare_parameter('memory_range', 1.3)
+
+        self.memory_time  = self.get_parameter('memory_time').get_parameter_value().double_value
+        self.memory_cell  = self.get_parameter('memory_cell').get_parameter_value().double_value
+        self.memory_range = self.get_parameter('memory_range').get_parameter_value().double_value
+
+        self.obstacle_memory = {}
+        self.last_scan_stamp = None
+
 
         # NEVER RUN THIS WITH TRUE WHILE SAFETY NODE IS RUNNING; OTHERWISE WE GET TWO NODES COMMANDING THE ROBOT
         self.declare_parameter('direct_cmd_vel', False)
@@ -101,10 +116,11 @@ class DwaNode(Node):
         msg.data = [float(v), float(w)] * 3
         self.plan_publisher.publish(msg)
 
-        twist = Twist()
-        twist.linear.x = float(v)
-        twist.angular.z = float(w)
-        self.cmd_vel_publisher.publish(twist)
+        if self.direct_cmd_vel: 
+            twist = Twist()
+            twist.linear.x = float(v)
+            twist.angular.z = float(w)
+            self.cmd_vel_publisher.publish(twist)
 
     # DWA notes obstacles as points, so we take all lidar hits and store them as points in the array
     # if invalid we just continue
@@ -126,7 +142,7 @@ class DwaNode(Node):
     # e.g robot position = (3,2), yaw = 0, waypoint = (5,2)
     # function returns (2,0) i.e. waypoint is straight ahead
     # if yaw was 90 degrees, it would return (0,-2), i.e. waypoint is 2m to the right. (remember +yaw means left turning)
-    # goal_wrt_robot means "with respect to"
+    # wrt : "with respect to"
     def goal_wrt_robot(self, waypoint_x, waypoint_y):
 
         # difference between robots current point and the waypoint
@@ -137,9 +153,15 @@ class DwaNode(Node):
 
         goal_x = math.cos(self.odom_yaw)*distance_to_goal_x + math.sin(self.odom_yaw)*distance_to_goal_y
         goal_y = math.cos(self.odom_yaw)*distance_to_goal_y - math.sin(self.odom_yaw)*distance_to_goal_x
-       
+    
         return goal_x, goal_y
 
+    def obstacles_from_robot_to_odom(self, robot_x, robot_y):
+        obstacle_x_in_odom = self.odom_x + math.cos(self.odom_yaw)*robot_x - math.sin(self.odom_yaw)*robot_y
+        obstacle_y_in_odom = self.odom_y + math.sin(self.odom_yaw)*robot_x + math.cos(self.odom_yaw)*robot_y
+
+        return obstacle_x_in_odom, obstacle_y_in_odom
+    
 
     # the lowest and highest velocities it can reach from its current (self.odom_) velocity
     # i.e what is possible within the next self.dt time (in our case, its 0.1 which is also how often we do a cycle)
@@ -172,7 +194,7 @@ class DwaNode(Node):
             x     += v * math.cos(theta) * self.dt
             y     += v * math.sin(theta) * self.dt
 
-            trajectory.append((x,y))
+            trajectory.append((x, y, theta))
 
         return trajectory
 
@@ -180,7 +202,7 @@ class DwaNode(Node):
     def score(self, trajectory, points, goal, v):
         clearance = float('inf')
 
-        for trajectory_x, trajectory_y in trajectory:
+        for trajectory_x, trajectory_y, _ in trajectory: # we dont use theta here, but trajectory still has it so _
             for point_x, point_y in points:
                 d = math.hypot(trajectory_x - point_x, trajectory_y - point_y)
                 if d < self.robot_radius:
@@ -189,13 +211,64 @@ class DwaNode(Node):
 
         clearance = min(clearance, 1.0)
 
-        final_x, final_y = trajectory[-1] # final ones are the last points in trajectory
+        final_x, final_y, final_theta = trajectory[-1] # final are the last points in trajectory
+
+        angle_to_goal = math.atan2(goal[1] - final_y, goal[0] - final_x)
+        heading_error = abs(math.atan2(math.sin(angle_to_goal - final_theta), math.cos(angle_to_goal - final_theta)))
+
+
         distance_to_goal = math.hypot(final_x-goal[0], final_y - goal[1])
 
-        score = (-self.weight_of_goal * distance_to_goal + self.weight_of_clearance * clearance + self.weight_of_velocity * v)
+        score = (-self.weight_of_goal     * distance_to_goal + 
+                 self.weight_of_clearance * clearance        + 
+                 self.weight_of_velocity  * v                -
+                 self.weight_of_heading   * heading_error)
 
         
         return score
+
+    def update_obstacle_memory(self):
+        scan_stamp = (self.latest_scan.header.stamp.sec, self.latest_scan.header.stamp.nanosec)
+        now = time.monotonic()
+
+        # if the stamp is not the same we update the stamp
+        if scan_stamp != self.last_scan_stamp: 
+            self.last_scan_stamp = scan_stamp
+
+            # loop through the points, and pair them by x,y to make a key. then store it as x,y :  x,y,time. 
+            for lidar_point_x, lidar_point_y in self.lidar_scan_to_obstacle_points(self.latest_scan):
+                obstacle_x_in_odom, obstacle_y_in_odom = self.obstacles_from_robot_to_odom(lidar_point_x, lidar_point_y)
+
+                obstacle_key = (
+                    round(obstacle_x_in_odom / self.memory_cell), 
+                    round(obstacle_y_in_odom / self.memory_cell)
+                )
+
+                self.obstacle_memory[obstacle_key] = (
+                    obstacle_x_in_odom, obstacle_y_in_odom, now
+                )
+
+        # we keep the points that are young enough or close enough
+        # i.e. discard the ones >5sec or further than self.memory_range
+        self.obstacle_memory = {
+            key: (x,y,t)
+            for key, (x,y,t) in self.obstacle_memory.items()
+            if now - t <= self.memory_time
+            and math.hypot(x - self.odom_x, y - self.odom_y) <= self.memory_range
+            }   
+
+    def memory_points_to_robot_frame(self):
+        points_in_robot_frame = []
+
+        # convert the obstacles from odom to robot frame        
+        for x,y,t in self.obstacle_memory.values():
+            point_x_in_robot_frame, point_y_in_robot_frame = self.goal_wrt_robot(x,y)
+
+            # Only keep obstacles within the local planning range
+            if math.hypot(point_x_in_robot_frame, point_y_in_robot_frame) <= self.memory_range:
+                points_in_robot_frame.append((point_x_in_robot_frame, point_y_in_robot_frame))
+
+        return points_in_robot_frame
     
     
     def tick(self):
@@ -204,8 +277,9 @@ class DwaNode(Node):
             self.publish_plan(0.0, 0.0)
             return
 
-        points = self.lidar_scan_to_obstacle_points(self.latest_scan)
-            
+        self.update_obstacle_memory()
+        obstalce_points = self.memory_points_to_robot_frame()
+
         vlm_status = self.latest_vlm_msg.status
         
         if (vlm_status == "search_left"):
@@ -232,6 +306,7 @@ class DwaNode(Node):
             else: 
             ##################################################################################################################
             # actual DWA implemented here
+                t0 = time.monotonic()
 
 
                 goal = self.goal_wrt_robot(waypoint_x, waypoint_y)
@@ -264,7 +339,7 @@ class DwaNode(Node):
 
                         trajectory = self.simulate_trajectory(v,w)
 
-                        candidate_score = self.score(trajectory, points, goal, v)
+                        candidate_score = self.score(trajectory, obstalce_points, goal, v)
 
                         if candidate_score is None: continue
 
@@ -275,12 +350,16 @@ class DwaNode(Node):
 
 
                 # if we dont have one, then we stop, otherwise publish
+                # i.e. all collide
                 if best_v is None: 
                     self.publish_plan(0.0, 0.0)
+                    self.get_logger().warn(f"no collision-free candidate, mem={len(self.obstacle_memory)}", throttle_duration_sec=0.5)
                     return
 
                 self.get_logger().info(
-                            f"best v={best_v:.3f} w={best_w:.3f} score={best_score:.3f}",
+                            f"best v={best_v:.3f} w={best_w:.3f} score={best_score:.3f}"
+                            f"score={best_score:.3f} mem={len(self.obstacle_memory)}"
+                            f"ms={1000*(time.monotonic()-t0):.0f}",
                             throttle_duration_sec=0.5)
 
                 
