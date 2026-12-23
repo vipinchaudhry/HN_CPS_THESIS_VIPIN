@@ -65,9 +65,9 @@ class VLMWaypointNode(Node):
         self.bridge = CvBridge()
         self.marker_publisher = self.create_publisher(Marker, '/vlm_waypoint_marker', 10)
 
-        self.last_status   = None
-        self.last_u        = None
-        self.last_waypoint = None
+        self.last_u                = None
+        self.last_waypoint         = None
+        self.last_waypoint_reached = False
 
         ###################################### CSV Logging Directory #####################################################        
         
@@ -433,7 +433,6 @@ class VLMWaypointNode(Node):
                     self.compile_logs()
                     return
 
-            self.last_status = vlm_answer["status"]
             self.last_u      = vlm_answer["waypoints"][0]["u"]
             
 
@@ -484,8 +483,8 @@ class VLMWaypointNode(Node):
                 return
             
             else:
-                if point_in_odom is not None:
-                    self.last_waypoint = waypoints_in_odom[0]
+                self.last_waypoint = waypoints_in_odom[0]
+                self.last_waypoint_reached = False
 
                 # we use the same id, so every next sphere (waypoint) replaces the previous one
                 marker                    = Marker()
@@ -528,17 +527,21 @@ class VLMWaypointNode(Node):
 
         elif (vlm_answer["status"] == "search_left") or (vlm_answer["status"] == "search_right"):
 
-            waypoints_in_odom = []
 
             # to check if we still need last waypoint
             keep_last_waypoint = False
+            waypoints_in_odom = []
+            waypoint_state_note = ""
+            direction_note = ""
 
+            if self.last_waypoint_reached:
+                waypoint_state_note = "Last waypoint reached earlier (latched)"
 
-            if self.last_waypoint is not None:
+            elif self.last_waypoint is not None:
                 distance_to_waypoint = math.hypot(self.last_waypoint.x - robot_x, self.last_waypoint.y - robot_y)
                 self.csv_row["distance_to_waypoint"] = distance_to_waypoint
                 self.csv_row["wp_x"] = self.last_waypoint.x
-                self.csv_row["wp_y"] = self.last_waypoint.y#
+                self.csv_row["wp_y"] = self.last_waypoint.y
 
                 # if we didnt reach waypoint, drive towards it
                 if distance_to_waypoint > self.waypoint_tolerance:
@@ -548,6 +551,7 @@ class VLMWaypointNode(Node):
 
                     # Reset search yaw tracking because we are not searching yet
                     self.previous_search_yaw = None
+                    waypoint_state_note = "Kept last waypoint: not reached"
                     self.csv_row["note"] = "Kept last waypoint: not reached"
 
 
@@ -556,9 +560,14 @@ class VLMWaypointNode(Node):
                                         f"({distance_to_waypoint:.3f}m) || "
                                         f"continuing towards last waypoint")
 
-                else: self.log_lines.append(f"{'search':<9}: last waypoint reached "
+                else:
+                    self.last_waypoint_reached = True
+                    waypoint_state_note = "Last waypoint reached now"
+ 
+                    self.log_lines.append(f"{'search':<9}: last waypoint reached "
                                             f"({distance_to_waypoint:.3f}m) || starting search")
-
+            else: 
+                waypoint_state_note = "No previous waypoint; searching"
 
             # only if we reach last waypoint we search, or if no waypoint exists:
             if not keep_last_waypoint:
@@ -566,19 +575,25 @@ class VLMWaypointNode(Node):
                 # lock a search direction if there is non (at temp = 1, we get left and right random so it oscillates)
                 if (self.locked_search_direction is None):
                     self.locked_search_direction = vlm_answer["status"]
+                    direction_note = "Direction from VLM"
+                else:
+                    direction_note = "Direction from previously locked direction"
 
                 if (self.last_u is not None):
                     if (self.last_u <= 213):
                         self.locked_search_direction = "search_left"
-                        self.csv_row["note"] = "Direction from last u (left third)"
+                        direction_note = "Direction from last u (left third)"
+
                     elif(self.last_u >= 426):
                         self.locked_search_direction = "search_right"
-                        self.csv_row["note"] = "Direction from last u (right third)"
-                    else:
-                        self.csv_row["note"] = "Direction from VLM (last u in centre)"
-                else:
-                    self.csv_row["note"] = "Direction from VLM (no last u) (the last locked answer)"
+                        direction_note = "Direction from last u (right third)"
 
+                    elif self.locked_search_direction is not None:
+                        if direction_note == "Direction from VLM":
+                            direction_note = "Direction from VLM (last u in centre)"
+                        else:
+                            direction_note = "Direction from previously locked direction (last u in centre)"
+                    
 
                 # its only none on first turn, since it hasnt turned yet
                 # if it has value, we take the current yaw and compare to previous yaw, then add the difference to the running total
@@ -600,7 +615,8 @@ class VLMWaypointNode(Node):
 
                 self.csv_row["turned_deg"] = math.degrees(self.search_turn_total)
                 self.log_lines.append(f"{'search':<9}: vlm_status = {vlm_answer['status']} || published_locked_status = {published_status} || total_turned = {math.degrees(self.search_turn_total):.0f}°")
-        
+
+                self.csv_row["note"] = "; ".join( note for note in (waypoint_state_note, direction_note) if note)
             self.csv_row["published_status"] = published_status
 
         else : # i.e. when status is "arrived"
