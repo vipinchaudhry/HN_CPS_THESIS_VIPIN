@@ -17,6 +17,7 @@ FIELDS = [
     "mode",                       # stop / hold / search_left / search_right / dwa / no_candidate
     "robot_x", "robot_y", "robot_yaw", "odom_v", "odom_w",
     "waypoint_x", "waypoint_y", "distance_to_waypoint",
+    "start_clearance", "collision_limit",
     "best_v", "best_w", "best_score",
     "n_valid",                    # how many candidates were collision-free
     "n_memory",                   # len(self.obstacle_memory)
@@ -65,6 +66,7 @@ class DwaNode(Node):
         self.declare_parameter('acc_w', 2.0)    
         self.declare_parameter('w_search', 0.3) # not DWA, its fixed turning speed when VLM says search_left/right
         self.declare_parameter('lidar_offset_x', -0.064)
+        self.declare_parameter('clearance_buffer', 0.015)
         
         self.declare_parameter('v_samples', 6)             # v x w (=126) pairs, w odd so that w=0 (straight) is always an option
         self.declare_parameter('w_samples', 21)            
@@ -87,6 +89,7 @@ class DwaNode(Node):
         self.acc_w               = self.get_parameter('acc_w').get_parameter_value().double_value
         self.w_search            = self.get_parameter('w_search').get_parameter_value().double_value
         self.lidar_offset_x      = self.get_parameter('lidar_offset_x').get_parameter_value().double_value
+        self.clearance_buffer    = self.get_parameter('clearance_buffer').get_parameter_value().double_value
 
         self.v_samples           = self.get_parameter('v_samples').get_parameter_value().integer_value
         self.w_samples           = self.get_parameter('w_samples').get_parameter_value().integer_value
@@ -109,8 +112,8 @@ class DwaNode(Node):
         self.obstacle_memory = {}
         self.last_scan_stamp = None
 
-
-        """NEVER RUN THIS WITH TRUE WHILE SAFETY NODE IS RUNNING; OTHERWISE WE GET TWO NODES COMMANDING THE ROBOT"""
+        
+        # never tun this with TRUE while safetynode is running; otherwise we get two nodes commanding the robot
         self.declare_parameter('direct_cmd_vel', False)
         self.direct_cmd_vel = self.get_parameter('direct_cmd_vel').get_parameter_value().bool_value
         self.get_logger().info(f"direct_cmd_vel = {self.direct_cmd_vel}")
@@ -250,7 +253,7 @@ class DwaNode(Node):
             for point_x, point_y in points:
                 d = math.hypot(trajectory_x - point_x, trajectory_y - point_y)
                 if d < collision_limit:
-                    return None          
+                    return None             
                 clearance = min(clearance, d)
 
         clearance = min(clearance, 1.0)
@@ -327,6 +330,8 @@ class DwaNode(Node):
             "waypoint_x": "",
             "waypoint_y": "",
             "distance_to_waypoint": "",
+            "start_clearance": "",
+            "collision_limit": "",
             "best_v": "",
             "best_w": "",
             "best_score": "",
@@ -350,7 +355,10 @@ class DwaNode(Node):
         obstacle_points = self.memory_points_to_robot_frame()
 
         start_clearance = min((math.hypot(px, py) for px, py in obstacle_points), default=float('inf'))
-        collision_limit = min(self.robot_radius, start_clearance - 0.005)
+        collision_limit = min(self.robot_radius + self.clearance_buffer, start_clearance)
+        dwa_info_dict["start_clearance"] = start_clearance
+        dwa_info_dict["collision_limit"] = collision_limit
+
 
         dwa_info_dict["n_memory"] = len(self.obstacle_memory)
 
@@ -361,8 +369,6 @@ class DwaNode(Node):
             self.publish_plan(0.0, self.w_search)
             self.log_tick(dwa_info_dict)
 
-            
-        
         elif (vlm_status == "search_right"):
             dwa_info_dict["mode"] = "search_right"
             self.publish_plan(0.0, -self.w_search)
