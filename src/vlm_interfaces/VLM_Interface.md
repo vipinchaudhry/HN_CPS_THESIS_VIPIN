@@ -32,5 +32,3 @@ ros2 interface show vlm_interfaces/msg/VlmWaypoints
 "Unknown" means the package is not built or `install/setup.bash` is not sourced in this terminal.
 
 ---
-
-*Drafted with Claude (Anthropic), reviewed by the author.*

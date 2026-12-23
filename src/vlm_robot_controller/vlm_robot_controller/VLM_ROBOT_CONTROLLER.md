@@ -125,5 +125,3 @@ A Dynamic Window Approach planner, running every 0.1 s.
 `lidar_offset_x` depends on the robot. On the SVEA car (simulation, measured with `ros2 run tf2_ros tf2_echo svea_a/base_link svea_a/laser`) it is `+0.385` m; this value is not yet checked on the real car, and the waypoint geometry and search behaviour need changes for a car-like robot (see the limitations above).
 
 ---
-
-*Drafted with Claude (Anthropic), reviewed by the author.*

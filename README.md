@@ -69,5 +69,3 @@ Stop with Ctrl+C in T3, then T2, then T1. CSV logs go to `~/vlm_logs` and `~/dwa
 - `use_sim_time:=true` is needed on the waypoint node so that the logged input ages are in simulation time. The sim clock is published at about 10 Hz, so the ages are only accurate to about ±0.1 s.
 
 ---
-
-*This README and the package READMEs were drafted with Claude (Anthropic) and reviewed by the author.*
