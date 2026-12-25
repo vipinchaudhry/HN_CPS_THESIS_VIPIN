@@ -27,19 +27,16 @@ class DataLoggerNode(Node):
 
         # Subscriptions
         self.scan_subscription = self.create_subscription(
-            LaserScan, '/scan', self.laser_scan_callback, 10
+            LaserScan, '/scan', self.laser_scan_callback, 1
         )
         self.cmd_vel_subscription = self.create_subscription(
-            Twist, '/cmd_vel', self.cmd_vel_callback, 10
+            Twist, '/cmd_vel', self.cmd_vel_callback, 1
         )
         self.odom_subscription = self.create_subscription(
-            Odometry, '/odom', self.odom_callback, 10
+            Odometry, '/odom', self.odom_callback, 1
         )
-        self.subscription = self.create_subscription(
-            Float64MultiArray,
-            "/parsed_plan",
-            self.parsed_plan_callback,
-            10
+        self.plan_subscription = self.create_subscription(
+            Float64MultiArray, "/parsed_plan", self.parsed_plan_callback, 1
         )
 
         clock_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
