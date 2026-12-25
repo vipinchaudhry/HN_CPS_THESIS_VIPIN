@@ -27,6 +27,7 @@ setup(
             'VLM_robot_controller = vlm_robot_controller.VLM_robot_controller:main',
             'vlm_waypoint_node = vlm_robot_controller.vlm_waypoint_node:main',
             'dwa_node = vlm_robot_controller.dwa_node:main',
+            'safety_node = vlm_robot_controller.safety_node:main'
         ],
     },
 )
