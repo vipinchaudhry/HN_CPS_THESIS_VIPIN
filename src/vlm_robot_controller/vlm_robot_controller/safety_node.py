@@ -10,7 +10,7 @@ from collections import deque
 import numpy as np
 import time
 from pyzonotope.Zonotope import Zonotope
-from pyzonotope.SafetyLayer import SafetyLayer
+from vlm_robot_controller.safety_layer import SafetyLayer
 from std_msgs.msg import Float64MultiArray
 import matplotlib.pyplot as plt
 from matplotlib.patches import Polygon

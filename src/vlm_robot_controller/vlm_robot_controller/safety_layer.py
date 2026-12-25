@@ -157,13 +157,14 @@ class SafetyLayer():
 
     
     def create_zonotope2d(self, indices, readings,yaw,current_position):
+        robot_position = np.asarray(current_position).reshape(2,)
         zonotopes = []
         poses = self.get_rays_poses2d(readings,yaw,current_position)
         for idx in indices:
             first, last = poses[idx[0]], poses[idx[-1]]
             first_gen = np.array([last[0] - first[0], last[1] - first[1]])
-            second_gen = np.array(poses[idx[0]])
-            third_gen = np.array(poses[idx[-1]])
+            second_gen = np.array(poses[idx[0]]) - robot_position
+            third_gen = np.array(poses[idx[-1]]) - robot_position
 
 
             first_gen_center = (poses[idx[0]] + poses[idx[-1]]) / 2
@@ -190,7 +191,7 @@ class SafetyLayer():
                  
                     if(np.abs(np.arctan2(line[1], line[0]) - np.arctan2(first_gen[1], first_gen[0])) < 0.001 and # Same Slope
                        (np.linalg.norm(line) / 2) - np.linalg.norm(first_gen) < 0.001 and
-                       line_center @ first_gen_center < 0):
+                       line_center @ (np.asarray(first_gen_center).reshape(2,) - robot_position)< 0):
                         center_shift -= line_center
                         zonotopes.append(Zonotope(center_shift.reshape((-1, 1)), generators))
                    
