@@ -16,6 +16,9 @@ import matplotlib.pyplot as plt
 from matplotlib.patches import Polygon
 import openai
 from custom_msgs.srv import ChatPrompt
+from rosgraph_msgs.msg import Clock
+from rclpy.qos import QoSProfile, ReliabilityPolicy
+
 
 class DataLoggerNode(Node):
     def __init__(self):
@@ -39,6 +42,9 @@ class DataLoggerNode(Node):
             10
         )
 
+        clock_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
+        self.clock_subscription = self.create_subscription(Clock, '/clock', self.clock_callback, clock_qos)
+
 
         self.parsed_plan = None  # Store received plan
         self.old_safe_plan = np.zeros((3, 2))  # Assuming 10-step plan with [linear, angular] values
@@ -50,6 +56,23 @@ class DataLoggerNode(Node):
         self.x_pos = 0.0
         self.y_pos = 0.0
         self.yaw = 0.0
+
+        # LOGGING
+        self.last_scan_receive_time = None
+        self.last_scan_stamp_ns     = None
+
+        self.last_odom_receive_time = None
+        self.last_odom_stamp_ns     = None
+
+        self.last_plan_receive_time    = None
+        self.last_cmd_vel_receive_time = None
+
+        self.last_clock_ns = None
+
+        self.last_diagnostic_log_time = time.monotonic() # print once a second
+
+
+
 
         self.ranges_buffer = deque(maxlen=100)
         self.Lidar_readings = np.zeros((37,))  # 18 lidar readings
@@ -72,6 +95,7 @@ class DataLoggerNode(Node):
         plt.show()
 
     def parsed_plan_callback(self, msg):
+        self.last_plan_receive_time = time.monotonic()
         """Store received plan as a 2D matrix."""
         array_length = len(msg.data)
         num_cols = 2  # Assuming two columns: [linear.x, angular.z]
@@ -82,6 +106,12 @@ class DataLoggerNode(Node):
 
     
     def laser_scan_callback(self, msg):
+        self.last_scan_receive_time = time.monotonic()
+        self.last_scan_stamp_ns = (
+            msg.header.stamp.sec * 1_000_000_000
+            + msg.header.stamp.nanosec
+        )
+
         # Filter and store valid LiDAR range values
         self.Lidar_readings = np.array(msg.ranges)
 
@@ -95,10 +125,18 @@ class DataLoggerNode(Node):
 
 
     def cmd_vel_callback(self, msg):
+        self.last_cmd_vel_receive_time = time.monotonic()
         self.linear_x = msg.linear.x
         self.angular_z = msg.angular.z
 
     def odom_callback(self, msg):
+        self.last_odom_receive_time = time.monotonic()
+        self.last_odom_stamp_ns = (
+            msg.header.stamp.sec * 1_000_000_000
+            + msg.header.stamp.nanosec
+        )
+
+
         self.x_pos = msg.pose.pose.position.x
         self.y_pos = msg.pose.pose.position.y
 
@@ -123,7 +161,46 @@ class DataLoggerNode(Node):
         x = float(latest_x_0t[0])
         y = float(latest_x_0t[1])
         R0 = Zonotope(np.array([x,y,np.cos(yaw2),np.sin(yaw2)]).reshape(4,1), np.diag([0.25, 0.25, 0.01,0.01]))
-        
+
+
+        # Calculate data ages
+        scan_age         = self.get_message_age(self.last_scan_stamp_ns)
+        scan_receive_age = self.get_data_age(self.last_scan_receive_time)
+
+        odom_age         = self.get_message_age(self.last_odom_stamp_ns)
+        odom_receive_age = self.get_data_age(self.last_odom_receive_time)
+
+        plan_receive_age    = self.get_data_age(self.last_plan_receive_time)
+        cmd_vel_receive_age = self.get_data_age(self.last_cmd_vel_receive_time)
+
+        # Log once per second
+        now = time.monotonic()
+
+        if now - self.last_diagnostic_log_time >= 1.0:
+
+            self.get_logger().info(
+                f"\n"
+                f"========== DATA FRESHNESS ==========\n"
+                f"SCAN:\n"
+                f"  Message age: {self.format_age(scan_age)}\n"
+                f"  Receive age: {self.format_age(scan_receive_age)}\n"
+                f"  Number of readings: {len(self.Lidar_readings)}\n"
+                f"\n"
+                f"ODOM:\n"
+                f"  Message age: {self.format_age(odom_age)}\n"
+                f"  Receive age: {self.format_age(odom_receive_age)}\n"
+                f"  Position: ({self.x_pos:.3f}, {self.y_pos:.3f})\n"
+                f"  Yaw: {math.degrees(self.yaw):.1f} deg\n"
+                f"\n"
+                f"PARSED PLAN:\n"
+                f"  Receive age: {self.format_age(plan_receive_age)}\n"
+                f"\n"
+                f"CMD_VEL:\n"
+                f"  Receive age: {self.format_age(cmd_vel_receive_age)}\n"
+                f"===================================="
+            )
+
+            self.last_diagnostic_log_time = now
         
         if self.parsed_plan is None:
             self.get_logger().warn("No parsed plan received yet.")
@@ -177,13 +254,34 @@ class DataLoggerNode(Node):
         stop_time_Reachability = time.time()
         Duration_Reachability = stop_time_Reachability - start_time_Reachability
 
+        scan_age_str = (
+            f"{scan_age:.2f}s" if scan_age is not None else "N/A"
+        )
+
+        odom_age_str = (
+            f"{odom_age:.2f}s" if odom_age is not None else "N/A"
+        )
+
+        self.get_logger().info(
+            f"AGES scan={scan_age_str} "
+            f"odom={odom_age_str} "
+            f"yaw={math.degrees(self.yaw):.1f} "
+            f"| safe={safety_check} "
+            f"| reachability={Duration_Reachability:.4f}s"
+        )
+
         # Update counters
         self.counter_Reachability += 1
         self.Duration_Reachability += Duration_Reachability
         Duration_Reachability_Ave = self.Duration_Reachability / self.counter_Reachability
 
-        print(f"Duration_Reachability Average: {Duration_Reachability_Ave:.4f} seconds")
-
+        self.get_logger().info(
+            f"REACHABILITY: "
+            f"Current={Duration_Reachability:.4f}s | "
+            f"Average={Duration_Reachability_Ave:.4f}s | "
+            f"Safe={safety_check} | "
+            f"GPT_Safety_Flag={GPT_Safety_Flag}"
+        )
         #print(safety_check)
 
         plan_safe[0, 0] = np.clip(plan_safe[0, 0], 0, 0.1)
@@ -274,6 +372,36 @@ class DataLoggerNode(Node):
 
         plt.draw()
         plt.pause(0.01)  # Small pause to allow the plot to update
+
+    def clock_callback(self, msg):
+        self.last_clock_ns = (
+            msg.clock.sec * 1_000_000_000
+            + msg.clock.nanosec
+        )
+
+    # METHODS TO HELP CALCULATE AGE OF CALLBACKS
+    def get_data_age(self, receive_time):
+        if receive_time is None:
+            return None
+
+        return time.monotonic() - receive_time
+
+
+    def get_message_age(self, stamp_ns):
+        if stamp_ns is None or stamp_ns == 0:
+            return None
+
+        if self.last_clock_ns is None:
+            return None
+
+        return (self.last_clock_ns - stamp_ns) / 1e9
+
+
+    def format_age(self, age):
+        if age is None:
+            return "N/A"
+
+        return f"{age * 1000:.1f} ms"
 
 
 def main(args=None):
