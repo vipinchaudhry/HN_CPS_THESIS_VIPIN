@@ -125,3 +125,38 @@ A Dynamic Window Approach planner, running every 0.1 s.
 `lidar_offset_x` depends on the robot. On the SVEA car (simulation, measured with `ros2 run tf2_ros tf2_echo svea_a/base_link svea_a/laser`) it is `+0.385` m; this value is not yet checked on the real car, and the waypoint geometry and search behaviour need changes for a car-like robot (see the limitations above).
 
 ---
+
+## Reachability data (TurtleBot3 Waffle Pi, Gazebo)
+
+Data for the reachability model of the safety layer. The node
+`data_collection` reads a plan, drives the robot, and records its motion.
+
+### Plans: `turtlebot_vipin_reachability_plans/`
+- `turtlebot_driving_commands.csv`: normal driving. All combinations of
+  v = 0 to 0.25 m/s and w = 0, ±0.25, ±0.5 rad/s, with gradual changes.
+- `turtlebot_braking_commands.csv`: hard stops from different speeds, to
+  (0, 0) and to the safety layer's fallback command (0, 0.1).
+
+| Column | Meaning |
+|---|---|
+| `v` | target linear velocity [m/s] |
+| `w` | target angular velocity [rad/s], positive = left |
+| `seconds` | how long to hold the target once the command has reached it |
+| `change` | `ramp`: at most 0.05 m/s and 0.2 rad/s per step; `hard`: jump immediately |
+
+### Recorded data: `turtlebot_vipin_reachability_data/`
+One file per run, named after `run_label`. One row per odometry message
+(about 28 Hz). A new command is sent about every 0.1 s.
+
+| Column | Meaning |
+|---|---|
+| `time` | simulation time since the first message [s] |
+| `step` | number of the current command; increases with every command sent |
+| `x`, `y` | position in the odom frame [m] |
+| `yaw` | heading in the odom frame [rad], from -π to π |
+| `cmd_v`, `cmd_w` | command sent [m/s, rad/s] |
+| `meas_v`, `meas_w` | velocity measured by odometry [m/s, rad/s] |
+| `plan_row` | line of the plan, starting at 1 without the header |
+
+The first row of each `step` holds the robot's state when that command was
+sent. The very last row has a `plan_row` one higher than the plan; ignore it.
