@@ -1,10 +1,10 @@
+import os
 import numpy as np
 from multiprocessing import Pool
 from pyzonotope.helper import check_zono_intersection
 import math
 from pyzonotope.Zonotope import Zonotope
-from pyzonotope.NLReachability import NLReachability
-
+from vlm_robot_controller.nl_reachability import NLReachability
 
 
 class Pose:
@@ -70,8 +70,7 @@ class SafetyLayer():
         self.pool = Pool()
 
         
-        #self.nonlinear_reachability = NLReachability("/home/ali/Downloads/Data-Driven-Reachability-Analysis-main/examples-basic")
-        self.nonlinear_reachability = NLReachability("/home/vipinchaudhry/SafeLLMRA/Turtlebot/pyzonotope/example")
+        self.nonlinear_reachability = NLReachability(os.path.expanduser('~/vlm_ws/turtlebot_vipin_reachability_data'))
         self.old_plan = []
         for i in range(3):
             self.old_plan.append(np.array([0., 0.1]))

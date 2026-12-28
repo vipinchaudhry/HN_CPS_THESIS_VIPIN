@@ -27,6 +27,7 @@ Outputs:
     movement_vipin.mat  contains variable movement, shape (3, N)
 """
 
+"""Prepare and deduplicate SafeLLMRA reachability data."""
 import argparse
 from pathlib import Path
 
@@ -34,30 +35,23 @@ import numpy as np
 import pandas as pd
 from scipy.io import savemat
 
+DT               = 0.1
+REQUIRED_COLUMNS = {"time", "step", "x", "y", "yaw", "cmd_v", "cmd_w"}
 
-DT                           = 0.1
-#DEFAULT_TARGET_PER_RECORDING = 600
-REQUIRED_COLUMNS             = {"time", "step", "x", "y", "yaw", "cmd_v", "cmd_w"}
-  
 
-def load_recording(csv_path: Path, label: str): #, target_samples: int
+def load_recording(csv_path: Path, label: str):
     """Convert one recording into map-frame and robot-frame sample arrays."""
     if not csv_path.is_file():
         raise FileNotFoundError(f"{label} recording not found: {csv_path}")
 
     df = pd.read_csv(csv_path)
-
     missing = REQUIRED_COLUMNS - set(df.columns)
     if missing:
-        raise ValueError(
-            f"{csv_path} is missing required columns: {sorted(missing)}"
-        )
+        raise ValueError(f"{csv_path} is missing required columns: {sorted(missing)}")
 
-    # Ensure numeric data and chronological order.
     numeric_columns = ["time", "step", "x", "y", "yaw", "cmd_v", "cmd_w"]
     for column in numeric_columns:
         df[column] = pd.to_numeric(df[column], errors="coerce")
-
     df = df.dropna(subset=numeric_columns).sort_values("time").reset_index(drop=True)
 
     if len(df) < 2:
@@ -65,34 +59,24 @@ def load_recording(csv_path: Path, label: str): #, target_samples: int
 
     times = df["time"].to_numpy(dtype=float)
     if np.any(np.diff(times) <= 0):
-        raise ValueError(
-            f"{label}: timestamps must be strictly increasing and unique."
-        )
+        raise ValueError(f"{label}: timestamps must be strictly increasing and unique.")
 
-    # The first row of each step represents that step's starting sample.
     starts = df.drop_duplicates(subset="step", keep="first").copy()
     starts = starts.sort_values("time").reset_index(drop=True)
-
     start_t = starts["time"].to_numpy(dtype=float)
     target_t = start_t + DT
 
-    # np.interp does not extrapolate meaningfully, so discard starts whose
-    # t + DT lies beyond the end of this recording.
     valid = target_t <= times[-1]
     starts = starts.loc[valid].reset_index(drop=True)
     start_t = start_t[valid]
     target_t = target_t[valid]
-
     if len(starts) == 0:
-        raise ValueError(
-            f"{label}: no step-start samples have a full {DT:.3f} s future sample."
-        )
+        raise ValueError(f"{label}: no step-start samples have a full {DT:.3f} s future sample.")
 
     x = df["x"].to_numpy(dtype=float)
     y = df["y"].to_numpy(dtype=float)
     yaw = np.unwrap(df["yaw"].to_numpy(dtype=float))
 
-    # Interpolate state at exactly t + 0.1 s.
     x_future = np.interp(target_t, times, x)
     y_future = np.interp(target_t, times, y)
     yaw_future = np.interp(target_t, times, yaw)
@@ -101,113 +85,87 @@ def load_recording(csv_path: Path, label: str): #, target_samples: int
     y_start = starts["y"].to_numpy(dtype=float)
     yaw_start = np.interp(start_t, times, yaw)
 
-    # Map-frame state: [x, y, cos(yaw), sin(yaw)].
-    X_minus = np.vstack((
-        x_start,
-        y_start,
-        np.cos(yaw_start),
-        np.sin(yaw_start),
-    ))
-
-    X_plus = np.vstack((
-        x_future,
-        y_future,
-        np.cos(yaw_future),
-        np.sin(yaw_future),
-    ))
-
-    # Input at the start of the step: [linear velocity, angular velocity].
+    X_minus = np.vstack((x_start, y_start, np.cos(yaw_start), np.sin(yaw_start)))
+    X_plus = np.vstack((x_future, y_future, np.cos(yaw_future), np.sin(yaw_future)))
     U = np.vstack((
         starts["cmd_v"].to_numpy(dtype=float),
         starts["cmd_w"].to_numpy(dtype=float),
     ))
 
-    # Express displacement in the robot frame, using the start heading.
     dx = x_future - x_start
     dy = y_future - y_start
     forward = np.cos(yaw_start) * dx + np.sin(yaw_start) * dy
     sideways = -np.sin(yaw_start) * dx + np.cos(yaw_start) * dy
     turn = yaw_future - yaw_start
-
     movement = np.vstack((forward, sideways, turn))
 
-    available = X_minus.shape[1]
-    # if available > target_samples:
-    #     # Deterministic, evenly spaced subsampling. This retains the temporal
-    #     # coverage of the complete recording instead of taking only its start.
-    #     selected = np.rint(
-    #         np.linspace(0, available - 1, target_samples)
-    #     ).astype(int)
-
-    #     # Guard against duplicate indices if target_samples is changed.
-    #     selected = np.unique(selected)
-    #     X_minus = X_minus[:, selected]
-    #     U = U[:, selected]
-    #     X_plus = X_plus[:, selected]
-    #     movement = movement[:, selected]
-    # else:
-    #     selected = np.arange(available)
-
-    print(
-        f"{label}: {len(df)} raw rows -> {len(starts)} valid step-start "
-        f"samples -> {X_minus.shape[1]} retained samples"
-    )
-
+    print(f"{label}: {len(df)} raw rows -> {len(starts)} valid step-start samples")
     return X_minus, U, X_plus, movement
+
+
+def remove_duplicate_start_states(X_minus, U, X_plus, movement):
+    """Keep the largest-movement sample for each identical X_minus column."""
+    size = np.linalg.norm(movement, axis=0)
+    order = np.argsort(-size, kind="stable")
+    _, first = np.unique(X_minus[:, order], axis=1, return_index=True)
+    keep = np.sort(order[first])
+
+    return (
+        X_minus[:, keep],
+        U[:, keep],
+        X_plus[:, keep],
+        movement[:, keep],
+        keep,
+    )
 
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Prepare and trim driving/braking reachability recordings."
+        description="Prepare and deduplicate driving/braking reachability recordings."
     )
-    parser.add_argument("--driving", required=True, type=Path,
-                        help="Path to the driving CSV recording.")
-    parser.add_argument("--braking", required=True, type=Path,
-                        help="Path to the braking CSV recording.")
-    parser.add_argument("--output-dir", type=Path, default=Path("."),
-                        help="Directory for the four .mat files (default: current directory).")
-    # parser.add_argument(
-    #     "--target-per-recording",
-    #     type=int,
-    #     default=DEFAULT_TARGET_PER_RECORDING,
-    #     help=f"Maximum samples retained from each recording (default: {DEFAULT_TARGET_PER_RECORDING}).",
-    # )
+    parser.add_argument("--driving", required=True, type=Path)
+    parser.add_argument("--braking", required=True, type=Path)
+    parser.add_argument("--output-dir", type=Path, default=Path("."))
     args = parser.parse_args()
-
-    # if args.target_per_recording <= 0:
-    #     parser.error("--target-per-recording must be a positive integer.")
 
     driving = load_recording(args.driving, "Driving")
     braking = load_recording(args.braking, "Braking")
 
-    # Keep driving first, then braking, in every combined array.
+    # Concatenate in the required order: driving first, braking second.
     X_minus = np.concatenate((driving[0], braking[0]), axis=1)
     U = np.concatenate((driving[1], braking[1]), axis=1)
     X_plus = np.concatenate((driving[2], braking[2]), axis=1)
     movement = np.concatenate((driving[3], braking[3]), axis=1)
 
-    args.output_dir.mkdir(parents=True, exist_ok=True)
+    before = X_minus.shape[1]
+    X_minus, U, X_plus, movement, keep = remove_duplicate_start_states(
+        X_minus, U, X_plus, movement
+    )
 
+    driving_count = int(np.count_nonzero(keep < driving[0].shape[1]))
+    braking_count = int(keep.size - driving_count)
+
+    print("\nDuplicate-start-state removal:")
+    print(f"  Before: {before}")
+    print(f"  Removed: {before - X_minus.shape[1]}")
+    print(f"  After: {X_minus.shape[1]}")
+
+    args.output_dir.mkdir(parents=True, exist_ok=True)
     outputs = [
         ("X_0T_vipin.mat", {"X_0T": X_minus}),
         ("U_vipin.mat", {"U_full": U}),
         ("X_1T_vipin.mat", {"X_1T": X_plus}),
         ("movement_vipin.mat", {"movement": movement}),
     ]
-
     for filename, variables in outputs:
-        path = args.output_dir / filename
-        savemat(path, variables)
-        print(f"Saved {path}")
-
-    driving_count = driving[0].shape[1]
-    braking_count = braking[0].shape[1]
-    total_count = X_minus.shape[1]
+        output_path = args.output_dir / filename
+        savemat(output_path, variables)
+        print(f"Saved {output_path}")
 
     print("\nFinal dataset:")
     print(f"  Driving samples: {driving_count}")
     print(f"  Braking samples: {braking_count}")
-    print(f"  Total samples:   {total_count}")
+    print(f"  Total samples:   {X_minus.shape[1]}")
     print(f"  X_0T:            {X_minus.shape}")
     print(f"  U_full:          {U.shape}")
     print(f"  X_1T:            {X_plus.shape}")
@@ -217,3 +175,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+

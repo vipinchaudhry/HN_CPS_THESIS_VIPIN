@@ -163,12 +163,16 @@ sent. The very last row has a `plan_row` one higher than the plan; ignore it.
 
 ### Prepared data (`.mat`)
 Made from both recordings by `data_preparation_script.py`. One column per
-sample, 0.1 s from before to after. Columns 1 to 714 are driving,
-715 to 1518 braking. Units: m, rad, m/s, rad/s.
+sample, 0.1 s from before to after. Units: m, rad, m/s, rad/s.
+
+1335 samples: columns 1 to 662 are driving, 663 to 1335 braking. If several
+samples start from exactly the same state (robot standing still), only the one
+with the largest movement is kept. Otherwise the safety layer divides by zero
+at start-up.
 
 | File | Variable | Rows |
 |---|---|---|
 | `X_0T_vipin.mat` | `X_0T` | x, y, cos(yaw), sin(yaw) before |
 | `U_vipin.mat` | `U_full` | v, w |
 | `X_1T_vipin.mat` | `X_1T` | x, y, cos(yaw), sin(yaw) after |
-| `movement_vipin.mat` | `movement` | forward, sideways, turn, seen from the robot |
+| `movement_vipin.mat` | `movement` | forward, sideways, turn, seen from the robot (not used by the safety layer) |
