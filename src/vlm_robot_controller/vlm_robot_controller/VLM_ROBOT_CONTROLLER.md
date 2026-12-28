@@ -136,6 +136,8 @@ Data for the reachability model of the safety layer. The node
   v = 0 to 0.25 m/s and w = 0, ±0.25, ±0.5 rad/s, with gradual changes.
 - `turtlebot_braking_commands.csv`: hard stops from different speeds, to
   (0, 0) and to the safety layer's fallback command (0, 0.1).
+- `turtlebot_test_commands.csv`: test run with other speeds, turn rates and
+  headings. Only for checking, never used in the prepared data.
 
 | Column | Meaning |
 |---|---|
@@ -176,3 +178,12 @@ at start-up.
 | `U_vipin.mat` | `U_full` | v, w |
 | `X_1T_vipin.mat` | `X_1T` | x, y, cos(yaw), sin(yaw) after |
 | `movement_vipin.mat` | `movement` | forward, sideways, turn, seen from the robot (not used by the safety layer) |
+
+### Use in the safety layer
+`safety_layer.py` loads the data through `nl_reachability.py`, a copy of
+SafeLLMRA's `NLReachability.py`. Only the data files and the number of samples
+(`totalsamples`) were changed. If the data is prepared again and the number of
+samples changes, update `totalsamples` too.
+
+Starting the safety node takes longer than with the original data (roughly
+10 to 30 s), because all samples are compared with each other.

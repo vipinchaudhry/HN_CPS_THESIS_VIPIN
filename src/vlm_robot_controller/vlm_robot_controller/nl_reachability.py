@@ -30,7 +30,7 @@ class NLReachability:
         self.steps = 600
 
         # Totoal number of samples
-        self.totalsamples = 1335    #steps * initpoints # 600 is SAFELLMRA, 1518 vipin version
+        self.totalsamples = 1335    # SafeLLMRA: 600, Vipin: 1335
 
         #noise zonotope
         self.wfac = 0.0001
