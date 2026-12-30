@@ -47,7 +47,7 @@ All subscriptions use queue depth 1: the node only needs the latest message, and
 | `min_call_interval` | `1.0` s | minimum time between two API calls |
 | `max_calls` | `100` | API calls per run, then the node stops calling |
 | `max_waypoint_distance` | `2.0` m | cap on the waypoint distance |
-| `waypoint_to_goal_margin` | `0.3` m | waypoint distance in front of the target, from the robot centre |
+| `waypoint_to_goal_margin` | `0.35` m | waypoint distance in front of the target, from the robot centre |
 | `arrival_tolerance` | `0.1` m | arrived when the waypoint distance is ≤ this (so the robot centre is ≤ margin + tolerance = 0.40 m from the target) |
 | `waypoint_tolerance` | `0.05` m | when the last waypoint counts as reached; keep equal to `dwa_node`'s value |
 | `lidar_offset_x` | `-0.064` m | LiDAR position along the robot's x-axis, relative to the odometry reference point (TurtleBot3 waffle_pi: 6.4 cm behind the centre) |
@@ -112,7 +112,7 @@ A Dynamic Window Approach planner, running every 0.1 s.
 
 **Constraints between parameters**
 - `waypoint_tolerance` (0.05) < `arrival_tolerance` (0.1): otherwise the planner holds before the waypoint node can declare arrival.
-- `waypoint_to_goal_margin` (0.3) > `robot_radius + clearance_buffer` (0.285): otherwise the waypoint lies inside the planner's no-go zone and cannot be reached.
+- `waypoint_to_goal_margin` (0.35) > `robot_radius + clearance_buffer` (0.285): otherwise the waypoint lies inside the planner's no-go zone and cannot be reached.
 
 **Known limitations**
 - A goal directly behind an obstacle is a local minimum of DWA; it is handled above the planner, not here.

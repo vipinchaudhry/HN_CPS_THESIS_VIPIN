@@ -116,7 +116,7 @@ class VLMWaypointNode(Node):
         self.declare_parameter('max_calls', 100)
         self.declare_parameter('max_waypoint_distance', 2.0)
         self.declare_parameter('model_name', 'claude-haiku-5-5')
-        self.declare_parameter('waypoint_to_goal_margin', 0.3)
+        self.declare_parameter('waypoint_to_goal_margin', 0.35)
         self.declare_parameter('arrival_tolerance', 0.1) # m
         self.declare_parameter('lidar_offset_x', -0.064)
         self.declare_parameter('waypoint_tolerance', 0.05) # within 0.05m of waypoint -> stop
